@@ -7,7 +7,7 @@ import {
   scatterDotUnitLabel, canScatterUseImages, SCATTER_IMAGE_SIZE_LABELS,
   BATTLE_NUMERIC_METRIC_LABELS, BATTLE_NUMERIC_DEFAULT_BIN, axisGroupOf, AXIS_GROUP_LABELS, chartMetrics,
   LOCAL_METRIC_KEYS, officialMetricsForGroup, isOfficialRateMetric, OFFICIAL_METRICS,
-  isWeaponGroupBy, POWER_METRICS, LINE_WEAPON_POWER_TOP_N,
+  isWeaponGroupBy, POWER_METRICS, LINE_WEAPON_POWER_TOP_N, isPowerMetric,
 } from '../types'
 import { SCATTER_CATEGORY_COLOR_KEYS } from '../utils/scatterCategoryColors'
 import { CHART_BAR_TOP_N } from '../utils/chartSort'
@@ -72,6 +72,8 @@ export function ChartConfigModal({ initial, onSave, onClose }: Props) {
   const [topN,         setTopN]         = useState<number>(
     initial?.topN ?? (initial?.shape === 'heatmap' ? 20 : CHART_BAR_TOP_N)
   )
+  // 線グラフのパワーを 1 戦ごとの推移にするか（#935）。
+  const [powerEach,    setPowerEach]    = useState<boolean>(initial?.powerEach === true)
   // 線グラフのブキチャレパワーの線の本数（#914）。棒・ヒートマップの topN とは既定が違うので別に持つ。
   const [lineTopN,     setLineTopN]     = useState<number>(
     initial?.shape === 'line' ? (initial.topN ?? LINE_WEAPON_POWER_TOP_N) : LINE_WEAPON_POWER_TOP_N
@@ -195,6 +197,8 @@ export function ChartConfigModal({ initial, onSave, onClose }: Props) {
     (shape === 'heatmap' && (isWeaponGroupBy(groupBy) || isWeaponGroupBy(groupBy2))) ||
     (shape === 'bar' && isWeaponGroupBy(groupBy))
   const showLineWeaponTopN = shape === 'line' && lineMetrics.includes('weapon_power')
+  // 1 戦ごとの推移（#935）は、パワーだけを選んでいるときに選べる。
+  const canPowerEach = shape === 'line' && lineMetrics.length > 0 && lineMetrics.every(isPowerMetric)
 
   function handleSave() {
     const chart: CustomChart = {
@@ -207,6 +211,7 @@ export function ChartConfigModal({ initial, onSave, onClose }: Props) {
       metrics:      shape === 'line' ? lineMetrics : undefined,
       groupBy2:     shape === 'heatmap' ? groupBy2 : undefined,
       topN:         showWeaponTopN ? topN : showLineWeaponTopN ? lineTopN : undefined,
+      powerEach:    canPowerEach && powerEach ? true : undefined,
       dotUnit:      shape === 'scatter' ? dotUnit : undefined,
       xMetric:      shape === 'scatter' ? xMetric : undefined,
       yMetric:      shape === 'scatter' ? yMetric : undefined,
@@ -255,6 +260,8 @@ export function ChartConfigModal({ initial, onSave, onClose }: Props) {
               <select
                 className="form-input"
                 value={xNumericMetric ? `numeric:${xNumericMetric}` : groupBy}
+                // 1 戦ごとの推移（#935）では期間でまとめないので使わない
+                disabled={canPowerEach && powerEach}
                 onChange={e => {
                   const v = e.target.value
                   if (v.startsWith('numeric:')) {
@@ -494,6 +501,16 @@ export function ChartConfigModal({ initial, onSave, onClose }: Props) {
               {lineMetrics.some(m => POWER_METRICS.includes(m)) && (
                 <p className="form-hint">{t('chartConfig.powerHint')}</p>
               )}
+            </div>
+          )}
+
+          {canPowerEach && (
+            <div className="form-field">
+              <label className="checkbox-label">
+                <input type="checkbox" checked={powerEach} onChange={e => setPowerEach(e.target.checked)} />
+                {t('chartConfig.powerEach')}
+              </label>
+              <p className="form-hint">{t('chartConfig.powerEachHint')}</p>
             </div>
           )}
 

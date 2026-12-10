@@ -755,6 +755,8 @@ export interface CustomChart {
    *  ヒートマップ未指定時 20、棒グラフ未指定時 14。
    *  線グラフでは、ブキチャレパワーの線の本数（未指定時 {@link LINE_WEAPON_POWER_TOP_N}・#914）。 */
   topN?:        number
+  /** shape='line' でパワーを期間でまとめず、1 戦ごとの推移にする（#935）。判定は {@link isPowerEachChart}。 */
+  powerEach?:   boolean
   /** shape='heatmap' で X 軸を「数値メトリクス bin」にする場合のメトリクス。
    *  指定があれば groupBy を無視して battle 単位の数値ヒストグラム軸を使う (#134)。 */
   xNumericMetric?: BattleNumericMetric
@@ -986,9 +988,21 @@ export function isPowerMetric(metric: MetricKey): boolean {
 
 /** db_power_series の 1 点（#914）。`series` は X パワーならルール、ブキチャレパワーならブキのキー。 */
 export interface PowerPoint {
+  /** 期間のキー。1 戦ごと（#935）のときは試合の played_at */
   key:    string
   series: string
   value:  number
+  /** その値を取った試合のシーズン名（#935）。シーズンが変わると線を切る */
+  season: string
+}
+
+/**
+ * パワーの線グラフを 1 戦ごとの推移で描くか（#935）。
+ * 設定で選んでいて、かつメトリクスがパワーだけのときだけ（勝率などは期間でまとめた値なので並べられない）。
+ */
+export function isPowerEachChart(c: CustomChart): boolean {
+  const ms = chartMetrics(c)
+  return c.shape === 'line' && c.powerEach === true && ms.length > 0 && ms.every(isPowerMetric)
 }
 
 /** db_power_series の返り値（#914）。`weapons` はチャレンジで使った回数が多い順。 */
@@ -1181,6 +1195,8 @@ export function autoChartTitle(spec: {
   metric?:          MetricKey
   /** shape='line' の複数系列(#436)。指定があれば metric より優先する。 */
   metrics?:         MetricKey[]
+  /** shape='line' の 1 戦ごとの推移（#935）。 */
+  powerEach?:       boolean
   dotUnit?:         ScatterDotUnit
   xMetric?:         string
   yMetric?:         string
@@ -1222,8 +1238,10 @@ export function autoChartTitle(spec: {
     return i18n.t('chart.titleScatter', { unit, y: labelOf(spec.yMetric), x: labelOf(spec.xMetric) })
   }
   if (spec.shape === 'line') {
-    const bucket = GROUP_BY_LABELS[spec.groupBy]
     const list = spec.metrics && spec.metrics.length ? spec.metrics : (spec.metric ? [spec.metric] : [])
+    // 1 戦ごとの推移（#935）。判定は isPowerEachChart と同じ。
+    const each = spec.powerEach === true && list.length > 0 && list.every(isPowerMetric)
+    const bucket = each ? i18n.t('chart.eachBattle') : GROUP_BY_LABELS[spec.groupBy]
     const label = list.length ? list.map(m => METRIC_LABELS[m]).join('・') : metricLabel
     return i18n.t('chart.titleLine', { metrics: label, bucket })
   }

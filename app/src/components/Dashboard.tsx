@@ -16,7 +16,7 @@ import {
   SortableContext, sortableKeyboardCoordinates, rectSortingStrategy, arrayMove,
 } from '@dnd-kit/sortable'
 import type { Summary, SummaryEntry, Filters, BattleStats, BattleRow, GroupedStatsRow, GroupedStatsRow2D, CustomChart, GroupByKey, WeaponRecord, PowerSeries } from '../types'
-import { BATTLE_NUMERIC_DEFAULT_BIN, LINE_WEAPON_POWER_TOP_N, chartMetrics, isPowerMetric } from '../types'
+import { BATTLE_NUMERIC_DEFAULT_BIN, LINE_WEAPON_POWER_TOP_N, chartMetrics, isPowerMetric, isPowerEachChart } from '../types'
 import {
   filtersToRange, modeLabel, ruleLabel, modeFilterArg, ruleFilterArg,
   fmtKillWithAssist, fmtKillRatioWithContrib,
@@ -36,13 +36,16 @@ import { describeFilters, buildExportCaption, useStageNames } from '../utils/fil
 import { rankRowsForBarChart } from '../utils/chartSort'
 import { WIN_RATE_HI, WIN_RATE_LO, WIN_RATE_MID, winRateColor } from '../utils/heatmapColors'
 
+/** db_power_series の軸。時系列のキーか、1 戦ごと（'battle'・#935）。 */
+type PowerGroupBy = GroupByKey | 'battle'
+
 /** 線グラフで X パワー・ブキチャレパワーを使うとき、db_power_series に渡す軸と本数（#914）。使わないなら null。 */
-function powerSeriesSpec(c: CustomChart): { groupBy: GroupByKey; topN: number } | null {
+function powerSeriesSpec(c: CustomChart): { groupBy: PowerGroupBy; topN: number } | null {
   if (c.shape !== 'line' || !chartMetrics(c).some(isPowerMetric)) return null
-  return { groupBy: c.groupBy, topN: c.topN ?? LINE_WEAPON_POWER_TOP_N }
+  return { groupBy: isPowerEachChart(c) ? 'battle' : c.groupBy, topN: c.topN ?? LINE_WEAPON_POWER_TOP_N }
 }
 
-function powerSeriesKey(s: { groupBy: GroupByKey; topN: number }): string {
+function powerSeriesKey(s: { groupBy: PowerGroupBy; topN: number }): string {
   return `${s.groupBy}|${s.topN}`
 }
 
@@ -220,7 +223,7 @@ export function Dashboard({ filters, onFetchRequest, onOpenSettings, fetching, r
 
   // 線グラフの X パワー・ブキチャレパワー（#914）。絞り込みは期間とブキだけ使う。
   useEffect(() => {
-    const specs = new Map<string, { groupBy: GroupByKey; topN: number }>()
+    const specs = new Map<string, { groupBy: PowerGroupBy; topN: number }>()
     for (const c of customCharts) {
       const s = powerSeriesSpec(c)
       if (s) specs.set(powerSeriesKey(s), s)

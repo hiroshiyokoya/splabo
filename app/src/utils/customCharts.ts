@@ -80,6 +80,7 @@ export function loadCustomCharts(): CustomChart[] {
           metrics:         migratedMetrics,
           groupBy2:        c.groupBy2,
           topN:            c.topN,
+          powerEach:       c.powerEach === true ? true : undefined,
           xNumericMetric:  c.xNumericMetric,
           xBinWidth:       c.xBinWidth,
           yNumericMetric:  c.yNumericMetric,
