@@ -1944,6 +1944,19 @@ pub struct PowerPoint {
     /// X パワーはルール（area / yagura / hoko / asari）、ブキチャレパワーはブキのキー
     pub series: String,
     pub value: f64,
+    /// その値を取った試合のシーズン名（#935）。シーズンが変わると測り直しなので、線をここで切る。
+    pub season: String,
+}
+
+/// `played_at`（UTC の ISO 日時）のシーズン名（#935）。
+/// シーズンは日本時間 9 時 = UTC 0 時に切り替わるので、UTC の日付で決めてよい。
+fn season_name_of(played_at: &str) -> String {
+    played_at.get(..10).and_then(crate::season::season_of).map(|s| s.name).unwrap_or_default()
+}
+
+/// 時系列のパワーの点のキー（#935）。`battle` はまとめずに試合ごと（キーは played_at）。
+fn power_bucket_expr(group_by: &str) -> Option<&'static str> {
+    if group_by == "battle" { Some("b.played_at") } else { time_bucket_expr(group_by) }
 }
 
 /// ブキチャレパワーの線を引くブキ（#914）。チャレンジで使った回数が多い順。
@@ -1973,6 +1986,8 @@ pub struct PowerSeries {
 ///   そのバケットでそのブキを最後に使った試合の値。期間とブキの絞り込みだけに従う。
 ///   線を引くのは、期間内にチャレンジで使った回数（値のある試合）が多い順に `top_n` 本。
 /// - どちらも 0 以下の値は使わない（ブキチャレパワーは計測前に 0 が入ることがある）。
+/// - `group_by = "battle"` はまとめずに、X パワーはセットが終わるたび、ブキチャレパワーは試合ごとに 1 点（#935）。
+/// - 各点に、その値を取った試合のシーズンを付ける（#935）。週・月でまとめても、最後の試合で決まる。
 pub(crate) async fn power_series(
     pool: &DbPool,
     group_by: &str,
@@ -1981,13 +1996,13 @@ pub(crate) async fn power_series(
     weapon: Option<String>,
     top_n: i64,
 ) -> Result<PowerSeries, String> {
-    let bucket = time_bucket_expr(group_by).ok_or_else(|| format!("時系列ではない group_by: {group_by}"))?;
+    let bucket = power_bucket_expr(group_by).ok_or_else(|| format!("時系列ではない group_by: {group_by}"))?;
     let until = inclusive_until(until);
     let period = "(? IS NULL OR b.played_at >= ?) AND (? IS NULL OR b.played_at <= ?)";
 
     let x_sql = format!(
-        "SELECT key, rule_key, xp FROM (
-             SELECT {bucket} AS key, r.key AS rule_key, b.x_power_after AS xp,
+        "SELECT key, rule_key, xp, played_at FROM (
+             SELECT {bucket} AS key, r.key AS rule_key, b.x_power_after AS xp, b.played_at,
                     ROW_NUMBER() OVER (PARTITION BY {bucket}, r.key ORDER BY b.played_at DESC, b.id DESC) AS rn
                FROM battle b
                JOIN lobby l ON l.id = b.lobby_id
@@ -1996,14 +2011,14 @@ pub(crate) async fn power_series(
          ) WHERE rn = 1
          ORDER BY key, rule_key"
     );
-    let x_power = sqlx::query_as::<_, (String, String, f64)>(&x_sql)
+    let x_power = sqlx::query_as::<_, (String, String, f64, String)>(&x_sql)
         .bind(&since).bind(&since)
         .bind(&until).bind(&until)
         .fetch_all(pool.as_ref())
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|(key, series, value)| PowerPoint { key, series, value })
+        .map(|(key, series, value, played_at)| PowerPoint { key, series, value, season: season_name_of(&played_at) })
         .collect();
 
     // 値のあるチャレンジの試合（期間・ブキで絞る）。詳細を取る前の試合には値が無い。
@@ -2040,14 +2055,14 @@ pub(crate) async fn power_series(
 
     let points_sql = format!(
         "WITH rows AS ({wp_rows})
-         SELECT key, wkey, wp FROM (
-             SELECT key, wkey, CAST(wp AS REAL) AS wp,
+         SELECT key, wkey, wp, played_at FROM (
+             SELECT key, wkey, CAST(wp AS REAL) AS wp, played_at,
                     ROW_NUMBER() OVER (PARTITION BY key, wkey ORDER BY played_at DESC, id DESC) AS rn
                FROM rows
          ) WHERE rn = 1
          ORDER BY key, wkey"
     );
-    let weapon_power = sqlx::query_as::<_, (String, String, f64)>(&points_sql)
+    let weapon_power = sqlx::query_as::<_, (String, String, f64, String)>(&points_sql)
         .bind(&since).bind(&since)
         .bind(&until).bind(&until)
         .bind(&weapon).bind(&weapon)
@@ -2055,8 +2070,8 @@ pub(crate) async fn power_series(
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|(_, wkey, _)| weapons.iter().any(|w| &w.key == wkey))
-        .map(|(key, series, value)| PowerPoint { key, series, value })
+        .filter(|(_, wkey, _, _)| weapons.iter().any(|w| &w.key == wkey))
+        .map(|(key, series, value, played_at)| PowerPoint { key, series, value, season: season_name_of(&played_at) })
         .collect();
 
     Ok(PowerSeries { x_power, weapon_power, weapons })
@@ -6906,6 +6921,49 @@ mod rank_power_tests {
     async fn power_series_rejects_non_time_axis() {
         let pool = pool().await;
         assert!(power_series(&pool, "weapon", None, None, None, 9).await.is_err());
+    }
+
+    /// 各点に、値を取った試合のシーズンが付く（#935）。週でまとめると、最後の試合のシーズンになる。
+    #[tokio::test]
+    async fn power_series_points_carry_season() {
+        let pool = pool().await;
+        insert_battles(&pool, vec![
+            // 2026-11-30（月）〜 は同じ週。12-01 0 時（UTC）= 日本時間 9 時から Chill Season 2026
+            xmatch_set_end("x1", "asari", "2026-11-30T12:00:00Z", Some(2100.0)),
+            xmatch_set_end("x2", "asari", "2026-12-01T00:30:00Z", Some(1900.0)),
+            challenge("c1", "スプラシューター", "2026-11-30T23:59:00Z", Some(2000.0)),
+        ]).await.unwrap();
+
+        let s = power_series(&pool, "day", None, None, None, 9).await.unwrap();
+        let seasons: Vec<(&str, &str)> = s.x_power.iter().map(|p| (p.key.as_str(), p.season.as_str())).collect();
+        assert_eq!(seasons, vec![
+            ("2026-11-30", "Drizzle Season 2026"),
+            ("2026-12-01", "Chill Season 2026"),
+        ]);
+        assert_eq!(s.weapon_power[0].season, "Drizzle Season 2026");
+
+        let s = power_series(&pool, "week", None, None, None, 9).await.unwrap();
+        assert_eq!(s.x_power.len(), 1);
+        assert_eq!((s.x_power[0].value, s.x_power[0].season.as_str()), (1900.0, "Chill Season 2026"));
+    }
+
+    /// `battle` はまとめずに、X パワーはセットが終わるたび、ブキチャレパワーは試合ごとに 1 点（#935）。
+    #[tokio::test]
+    async fn power_series_each_battle() {
+        let pool = pool().await;
+        insert_battles(&pool, vec![
+            xmatch_set_end("x1", "asari", "2026-11-09T10:00:00Z", Some(1500.0)),
+            xmatch_set_end("x2", "asari", "2026-11-09T10:20:00Z", None),
+            xmatch_set_end("x3", "asari", "2026-11-09T10:40:00Z", Some(1514.3)),
+            challenge("c1", "スプラシューター", "2026-11-09T11:00:00Z", Some(2000.0)),
+            challenge("c2", "スプラシューター", "2026-11-09T11:10:00Z", Some(2020.5)),
+        ]).await.unwrap();
+
+        let s = power_series(&pool, "battle", None, None, None, 9).await.unwrap();
+        let xp: Vec<(&str, f64)> = s.x_power.iter().map(|p| (p.key.as_str(), p.value)).collect();
+        assert_eq!(xp, vec![("2026-11-09T10:00:00Z", 1500.0), ("2026-11-09T10:40:00Z", 1514.3)]);
+        let wp: Vec<(&str, f64)> = s.weapon_power.iter().map(|p| (p.key.as_str(), p.value)).collect();
+        assert_eq!(wp, vec![("2026-11-09T11:00:00Z", 2000.0), ("2026-11-09T11:10:00Z", 2020.5)]);
     }
 
     // --- 今の X パワーとウデマエ（#913） ---

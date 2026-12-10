@@ -9,7 +9,7 @@ import {
   GROUP_BY_LABELS, formatMetric,
   scatterAggMetric, scatterAggMetricLabel, scatterAggColorMetric,
   SCATTER_WIN_COUNT_METRICS, winCountTooltipText, type GroupByKey,
-  SCATTER_IMAGE_PX, isScatterImageMode, isOfficialRateMetric,
+  SCATTER_IMAGE_PX, isScatterImageMode, isOfficialRateMetric, isPowerEachChart,
 } from '../types'
 import {
   groupedRowNameTransform, heatmap2dLabelTransform, scatterCategoryValueDisplayName,
@@ -667,7 +667,7 @@ function renderChartBody(
   if (chart.shape === 'line') {
     const metrics = chartMetrics(chart)
     if (metrics.length > 0) {
-      return <LineChart data={data} metrics={metrics} groupBy={chart.groupBy} power={power} />
+      return <LineChart data={data} metrics={metrics} groupBy={chart.groupBy} power={power} each={isPowerEachChart(chart)} />
     }
     return (
       <div className="chart-not-implemented">

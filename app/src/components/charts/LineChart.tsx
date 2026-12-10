@@ -26,15 +26,52 @@ type LineSeries = {
   color:  string
   /** パワーの推移は値が無い期間をまたいで線をつなぐ（#914）。ほかは切る。 */
   connect: boolean
-  value:  (slot: TimeSeriesSlot, key: string) => number | null
+  value:  (row: GroupedStatsRow | null, key: string) => number | null
+  /** パワーの点のキー → シーズン名（#935）。シーズンが変わるところで線を切る。パワー以外は無い。 */
+  seasonOf?: Map<string, string>
 }
 
 /** チャートデータ 1 点分（Tooltip の payload から取り出す元データ）。 */
 type LinePoint = {
+  /** X 軸の値。期間でまとめるときは期間の始まりの時刻、1 戦ごと（#935）は試合の順番 */
   t:      number
+  /** 期間のキー。1 戦ごとは試合の played_at */
+  key:    string
   label:  string
   row:    GroupedStatsRow | null
   values: Record<string, number | null>
+}
+
+/** 1 戦ごと（#935）の点の日時。played_at は UTC なので、端末の時刻で出す。 */
+function formatBattleTime(playedAt: string): string {
+  const d = new Date(playedAt)
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** 1 戦ごと（#935）の X 軸の目盛の日付。端末の時刻で出す。 */
+function formatBattleDay(playedAt: string): string {
+  const d = new Date(playedAt)
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+/** 1 戦ごと（#935）の X 軸の目盛。日が変わる最初の試合に置き、8 本以下に間引く。 */
+function battleTicks(points: LinePoint[]): number[] {
+  const day = (p: LinePoint) => new Date(p.key).toDateString()
+  const starts = points.filter((p, i) => i === 0 || day(p) !== day(points[i - 1])).map(p => p.t)
+  const step = Math.ceil(starts.length / 8)
+  return starts.filter((_, i) => i % step === 0)
+}
+
+/** 線をシーズンごとに分けたときの 1 本ぶん（#935）。シーズンが無い線は 1 本のまま。 */
+function seasonSegments(s: LineSeries, points: LinePoint[]): (string | null)[] {
+  if (!s.seasonOf) return [null]
+  const seasons: string[] = []
+  for (const p of points) {
+    if (p.values[s.id] === null) continue
+    const season = s.seasonOf.get(p.key) ?? ''
+    if (!seasons.includes(season)) seasons.push(season)
+  }
+  return seasons.length > 0 ? seasons : [null]
 }
 
 /** ブキチャレパワーの線のブキ名。英語のときは英語名があれば使う。 */
@@ -53,22 +90,29 @@ function buildSeries(metrics: MetricKey[], power: PowerSeries | null | undefined
       if (!power) continue
       const multi = metrics.length > 1
       for (const w of power.weapons) {
-        const byKey = new Map(power.weapon_power.filter(p => p.series === w.key).map(p => [p.key, p.value]))
+        const pts = power.weapon_power.filter(p => p.series === w.key)
+        const byKey = new Map(pts.map(p => [p.key, p.value]))
         out.push({
           id: `weapon_power:${w.key}`,
           metric: m,
           // ほかのメトリクスと並ぶときは、何の線か分かるように名前を添える
           label: multi ? `${METRIC_LABELS[m]} ${weaponLabel(w)}` : weaponLabel(w),
           connect: true,
-          value: (_s, key) => byKey.get(key) ?? null,
+          value: (_row, key) => byKey.get(key) ?? null,
+          seasonOf: new Map(pts.map(p => [p.key, p.season])),
         })
       }
     } else if (isPowerMetric(m)) {
       const rule = X_POWER_METRIC_RULE[m]
-      const byKey = new Map((power?.x_power ?? []).filter(p => p.series === rule).map(p => [p.key, p.value]))
-      out.push({ id: m, metric: m, label: METRIC_LABELS[m], connect: true, value: (_s, key) => byKey.get(key) ?? null })
+      const pts = (power?.x_power ?? []).filter(p => p.series === rule)
+      const byKey = new Map(pts.map(p => [p.key, p.value]))
+      out.push({
+        id: m, metric: m, label: METRIC_LABELS[m], connect: true,
+        value: (_row, key) => byKey.get(key) ?? null,
+        seasonOf: new Map(pts.map(p => [p.key, p.season])),
+      })
     } else {
-      out.push({ id: m, metric: m, label: METRIC_LABELS[m], connect: false, value: s => (s.row ? getMetric(s.row, m) : null) })
+      out.push({ id: m, metric: m, label: METRIC_LABELS[m], connect: false, value: row => (row ? getMetric(row, m) : null) })
     }
   }
   if (out.length === 1) return [{ ...out[0], color: 'var(--accent)' }]
@@ -188,7 +232,8 @@ const axisLabelStyle = {
  * - X 軸は実時間軸（timestamp の number 軸）。欠測バケットは null 埋めして線を切る
  *   （connectNulls={false}）。孤立バケット（両隣が欠測）は点のみ描かれる。
  * - X パワー・ブキチャレパワー（#914）は `power` から取る。値の無い期間をまたいで線をつなぐ。
- *   ブキチャレパワーはブキごとに 1 本ずつ線を引く。
+ *   ブキチャレパワーはブキごとに 1 本ずつ線を引く。シーズンが変わるところでは線を切る（#935）。
+ * - `each`（#935）のときは期間でまとめず、パワーの 1 点ずつを試合の順番で並べる。
  * - X 軸の範囲は、どれかの線に値がある最初のバケットから最後のバケットまで。
  * - 勝率グループの軸は固定 0–100% スケール、その他は相対スケール。
  * - 勝率以外の Y 軸目盛は整数（#639）。回/バトルが 1.5 のように割れるのを防ぐ。
@@ -196,29 +241,39 @@ const axisLabelStyle = {
  * - 二軸時は Y 軸に軸グループ名を出し、凡例を左右の軸側へ寄せる（#463）。
  */
 export function LineChart({
-  data, metrics, groupBy, power, height = 260,
+  data, metrics, groupBy, power, each = false, height = 260,
 }: {
   data:     GroupedStatsRow[]
   metrics:  MetricKey[]
   groupBy:  GroupByKey
   /** X パワー・ブキチャレパワー（#914）。そのメトリクスを選んでいないときは無くてよい。 */
   power?:   PowerSeries | null
+  /** 1 戦ごとの推移（#935）。`power` は 1 戦ごとの点、メトリクスはパワーだけのときに使う。 */
+  each?:    boolean
   height?:  number
 }) {
   const series = buildSeries(metrics, power)
   const powerKeys = metrics.some(isPowerMetric) && power
     ? [...power.x_power.map(p => p.key), ...power.weapon_power.map(p => p.key)]
     : []
-  const slots = buildTimeSeries(data, groupBy, powerKeys)
-  const allPoints: LinePoint[] = slots.map(s => {
-    const key = bucketKeyOf(new Date(s.t), groupBy)
-    return {
-      t:      s.t,
-      label:  formatBucketLabel(s.t, groupBy),
-      row:    s.row,
-      values: Object.fromEntries(series.map(ls => [ls.id, ls.value(s, key)])),
-    }
-  })
+  const valuesOf = (row: GroupedStatsRow | null, key: string) =>
+    Object.fromEntries(series.map(ls => [ls.id, ls.value(row, key)]))
+  const allPoints: LinePoint[] = each
+    // 1 戦ごと（#935）: 横軸は試合の順番。遊んでいない日は詰める。
+    ? [...new Set(powerKeys)].sort()
+        .map(key => ({ key, values: valuesOf(null, key) }))
+        .filter(p => series.some(s => p.values[s.id] !== null))
+        .map((p, i) => ({ ...p, t: i, label: formatBattleTime(p.key), row: null }))
+    : buildTimeSeries(data, groupBy, powerKeys).map((s: TimeSeriesSlot) => {
+        const key = bucketKeyOf(new Date(s.t), groupBy)
+        return {
+          t:      s.t,
+          key,
+          label:  formatBucketLabel(s.t, groupBy),
+          row:    s.row,
+          values: valuesOf(s.row, key),
+        }
+      })
   // X 軸は、選んだ線のどれかに値がある最初から最後まで（#914）。パワーだけを選んだとき、
   // 試合はあっても値の無い期間（X マッチ・チャレンジをしていない期間）から始めない。
   const hasValue = (p: LinePoint) => series.some(s => p.values[s.id] !== null)
@@ -276,7 +331,10 @@ export function LineChart({
           dataKey="t"
           type="number"
           domain={['dataMin', 'dataMax']}
-          tickFormatter={formatTickDate}
+          ticks={each ? battleTicks(chartData) : undefined}
+          tickFormatter={each
+            ? (i: number) => { const p = chartData[Math.round(i)]; return p ? formatBattleDay(p.key) : '' }
+            : formatTickDate}
           height={28}
           tick={{ fill: 'var(--text)', fontSize: 10, fontWeight: 600 } as object}
         />
@@ -321,12 +379,14 @@ export function LineChart({
           content={(props: any) =>
             <LineTooltipContent active={props.active} payload={props.payload} series={series} />}
         />
-        {series.map(s => (
+        {/* パワーの線はシーズンごとに分けて描く（#935）。シーズンの中だけ、値の無い期間をまたいでつなぐ。 */}
+        {series.flatMap(s => seasonSegments(s, chartData).map(season => (
           <Line
-            key={s.id}
+            key={season === null ? s.id : `${s.id}@${season}`}
             yAxisId={axisOf(s)}
             type="linear"
-            dataKey={(d: LinePoint) => d.values[s.id]}
+            dataKey={(d: LinePoint) =>
+              season === null || s.seasonOf?.get(d.key) === season ? d.values[s.id] : null}
             name={s.label}
             stroke={s.color}
             strokeWidth={2}
@@ -335,7 +395,7 @@ export function LineChart({
             connectNulls={s.connect}
             isAnimationActive={false}
           />
-        ))}
+        )))}
       </RLineChart>
     </ResponsiveContainer>
     <LineAxisLegend
