@@ -18,7 +18,7 @@ import {
 import type { Summary, SummaryEntry, Filters, BattleStats, BattleRow, GroupedStatsRow, GroupedStatsRow2D, CustomChart, GroupByKey, WeaponRecord, PowerSeries } from '../types'
 import { BATTLE_NUMERIC_DEFAULT_BIN, LINE_WEAPON_POWER_TOP_N, chartMetrics, isPowerMetric, isPowerEachChart } from '../types'
 import {
-  filtersToRange, modeLabel, ruleLabel, modeFilterArg, ruleFilterArg,
+  filtersToRange, seasonAxisRange, modeLabel, ruleLabel, modeFilterArg, ruleFilterArg,
   fmtKillWithAssist, fmtKillRatioWithContrib,
 } from '../types'
 import { stageSummaryTickLabel, summaryEntryDisplayName } from '../i18n/displayName'
@@ -382,6 +382,8 @@ export function Dashboard({ filters, onFetchRequest, onOpenSettings, fetching, r
   const filterSummary = buildExportCaption(filterConditions, summary ? totalBattles : null)
   // カレンダーの表示範囲に渡す(#461)
   const { since: filterSince, until: filterUntil } = filtersToRange(filters)
+  // 期間がシーズンのとき、線グラフをシーズン初日から出す（#937）
+  const axisRange = seasonAxisRange(filters)
 
   function sorted(data: SummaryEntry[], by: SortBy): SummaryEntry[] {
     return [...data].sort((a, b) => b[by] - a[by])
@@ -552,6 +554,7 @@ export function Dashboard({ filters, onFetchRequest, onOpenSettings, fetching, r
                       stageImages={stageImages}
                       since={filterSince}
                       until={filterUntil}
+                      axisRange={axisRange}
                       filterSummary={filterSummary}
                     />
                   )

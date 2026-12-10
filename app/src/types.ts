@@ -135,6 +135,21 @@ export function periodToSince(period: Period): string | null {
   return d.toISOString().slice(0, 10)
 }
 
+/**
+ * 期間がシーズンのとき、線グラフの横軸の範囲（#937）。データの有無によらず、この範囲で出す。
+ * 今のシーズンは初日から今日（スプラの日 = UTC の日付）まで、名指しのシーズンは初日から末日まで。
+ * それ以外の期間は null（線のある範囲だけ出す）。
+ */
+export function seasonAxisRange(filters: Filters, now: Date = new Date()): { from: string; to: string } | null {
+  if (filters.period === 'current_season') {
+    return { from: currentSeasonStart(now), to: now.toISOString().slice(0, 10) }
+  }
+  if (filters.period === 'season' && filters.customFrom && filters.customTo) {
+    return { from: filters.customFrom, to: filters.customTo }
+  }
+  return null
+}
+
 export function filtersToRange(filters: Filters): { since: string | null; until: string | null } {
   // シーズン指定も、選んだ時点で解決した範囲をそのまま使う（#585）。
   if (filters.period === 'custom' || filters.period === 'season') {
