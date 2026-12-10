@@ -56,6 +56,24 @@ function dayStartMs(date: string): number {
 }
 
 /**
+ * 1 戦ごと（#937）の点の X。その日（スプラの日）の試合を、日の幅いっぱいに時刻の順で等間隔に並べる。
+ * 実際の時刻のままだと、2 時間遊んでもシーズンの横軸では 1 本の縦線に重なって読めない。
+ * `points` は played_at の昇順。
+ */
+function spreadInDay<T extends { key: string }>(points: T[]): (T & { t: number })[] {
+  const day = (p: T) => p.key.slice(0, 10)
+  const countOf = new Map<string, number>()
+  for (const p of points) countOf.set(day(p), (countOf.get(day(p)) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  return points.map(p => {
+    const d = day(p)
+    const i = seen.get(d) ?? 0
+    seen.set(d, i + 1)
+    return { ...p, t: dayStartMs(d) + ((i + 0.5) / countOf.get(d)!) * DAY_MS }
+  })
+}
+
+/**
  * 1 戦ごと（#935, #937）の X 軸の目盛。スプラの日の始まりに置き、8 本以下に間引く。
  * 横軸は実際の日時なので、Recharts に任せると半端な時刻に目盛が立つ。
  */
@@ -240,7 +258,8 @@ const axisLabelStyle = {
  *   （connectNulls={false}）。孤立バケット（両隣が欠測）は点のみ描かれる。
  * - X パワー・ブキチャレパワー（#914）は `power` から取る。値の無い期間をまたいで線をつなぐ。
  *   ブキチャレパワーはブキごとに 1 本ずつ線を引く。シーズンが変わるところでは線を切る（#935）。
- * - `each`（#935）のときは期間でまとめず、パワーの 1 点ずつを試合の日時に置く（#937）。
+ * - `each`（#935）のときは期間でまとめず、パワーの 1 点ずつを試合の日に置く（#937）。
+ *   その日の試合は、日の幅いっぱいに時刻の順で等間隔に並べる。
  * - X 軸の範囲は、どれかの線に値がある最初のバケットから最後のバケットまで。
  *   `range`（期間がシーズンのとき・#937）があれば、値が無くてもその範囲で出す。
  * - 勝率グループの軸は固定 0–100% スケール、その他は相対スケール。
@@ -271,10 +290,11 @@ export function LineChart({
   // 期間がシーズンのとき（#937）は、範囲の最初と最後の期間まで空の期間で埋める。
   const rangeKeys = range ? [bucketKeyContaining(range.from, groupBy), bucketKeyContaining(range.to, groupBy)] : []
   const allPoints: LinePoint[] = each
-    // 1 戦ごと（#935）: 横軸は試合の日時（#937）。
-    ? [...new Set(powerKeys)].sort()
-        .map(key => ({ key, t: Date.parse(key), label: formatBattleTime(key), row: null, values: valuesOf(null, key) }))
-        .filter(p => series.some(s => p.values[s.id] !== null))
+    // 1 戦ごと（#935）: 横軸は試合の日（#937）。
+    ? spreadInDay([...new Set(powerKeys)].sort()
+        .map(key => ({ key, values: valuesOf(null, key) }))
+        .filter(p => series.some(s => p.values[s.id] !== null)))
+        .map(p => ({ ...p, label: formatBattleTime(p.key), row: null }))
     : buildTimeSeries(data, groupBy, [...powerKeys, ...rangeKeys]).map((s: TimeSeriesSlot) => {
         const key = bucketKeyOf(new Date(s.t), groupBy)
         return {
@@ -293,10 +313,12 @@ export function LineChart({
   const last  = allPoints.length - 1 - [...allPoints].reverse().findIndex(hasValue)
   const chartData = range || first < 0 ? allPoints : allPoints.slice(first, last + 1)
 
-  // 1 戦ごとの横軸の範囲（#937）。シーズンならその日の始まりから終わりまで、それ以外は点のある範囲。
-  const eachDomain: [number, number] | null = !each ? null
-    : range ? [dayStartMs(range.from), dayStartMs(range.to) + DAY_MS - 1]
-    : chartData.length > 0 ? [chartData[0].t, chartData[chartData.length - 1].t]
+  // 1 戦ごとの横軸の範囲（#937）。シーズンならその範囲、それ以外は点のある最初の日から最後の日まで。
+  // 点は日の幅いっぱいに並べるので、端の日も 1 日ぶんの幅を取る。
+  const eachFrom = range?.from ?? chartData[0]?.key.slice(0, 10)
+  const eachTo   = range?.to   ?? chartData[chartData.length - 1]?.key.slice(0, 10)
+  const eachDomain: [number, number] | null = each && eachFrom && eachTo
+    ? [dayStartMs(eachFrom), dayStartMs(eachTo) + DAY_MS - 1]
     : null
 
   // 軸の左右割当: 最初に選んだ系列のグループ = 左軸、2 つ目に現れた別グループ = 右軸。
