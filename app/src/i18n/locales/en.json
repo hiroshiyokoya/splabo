@@ -996,7 +996,7 @@
     "weaponPowerLines": "Challenge Power lines",
     "weaponPowerLinesHint": "Weapons you used most in Anarchy Series battles in the period come first (default {{n}}).",
     "powerEach": "Show every battle",
-    "powerEachHint": "Instead of one point per period, X Power gets a point after each set and Challenge Power after each battle. The horizontal axis is the battle order. Available when only power metrics are selected.",
+    "powerEachHint": "Instead of one point per period, X Power gets a point after each set and Challenge Power after each battle. A day's battles are spread across that day in the order played. Available when only power metrics are selected.",
     "pickOne": "Pick at least one.",
     "dotUnit": "Dot unit",
     "dotUnitHint": "1 dot = 1 {{unit}}.",

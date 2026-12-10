@@ -70,6 +70,18 @@ export function bucketKeyOf(d: Date, groupBy: GroupByKey): string {
   return d.toISOString().slice(0, 10)
 }
 
+/**
+ * その日（`YYYY-MM-DD`）を含むバケットのキー（#937）。
+ * three_day は BE と同じく「今日から 3 日ごとに遡る」区切りに合わせる（`bucketKeyOf` は日付をそのまま返すので使えない）。
+ */
+export function bucketKeyContaining(date: string, groupBy: GroupByKey, now: Date = new Date()): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  if (groupBy !== 'three_day') return bucketKeyOf(d, groupBy)
+  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`)
+  const back = 3 * Math.floor((today - d.getTime()) / DAY_MS / 3) + 2
+  return new Date(today - back * DAY_MS).toISOString().slice(0, 10)
+}
+
 /** バケット 1 個ぶん先の Date を返す。month だけ暦月単位で進める（可変長日数）。 */
 export function nextBucketDate(d: Date, groupBy: GroupByKey): Date {
   if (groupBy === 'month') {

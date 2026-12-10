@@ -456,7 +456,7 @@ function sortAndSlice(
 export function CustomChartCard({
   chart, data, data2d, battleData, power, onEdit, onDelete, weaponImages, weaponMeta,
   subImages, spImages, stageImages,
-  since = null, until = null, filterSummary = '',
+  since = null, until = null, axisRange = null, filterSummary = '',
   readOnly = false, mobileEdit, expanded, onExpand, onCollapse,
 }: ChartExpandProps & {
   /** スマホ Web 版（#800）: ドラッグでの並べ替え・画像保存を出さない */
@@ -488,6 +488,8 @@ export function CustomChartCard({
   /** カレンダー用。FilterBar の期間(#461)。 */
   since?:   string | null
   until?:   string | null
+  /** 線グラフの横軸の範囲（#937）。期間がシーズンのときだけ。null なら線のある範囲だけ出す。 */
+  axisRange?: { from: string; to: string } | null
   /** 画像保存時に焼き込む絞り込み条件(#500)。 */
   filterSummary?: string
 }) {
@@ -623,7 +625,7 @@ export function CustomChartCard({
         )}
       </div>
       <PanelExportCaption conditions={filterSummary} />
-      {renderChartBody(chart, sliced, data2d, battleData, power, nameTransform, tickAngle, weaponImages, weaponMeta, subImages, spImages, stageImages, since, until)}
+      {renderChartBody(chart, sliced, data2d, battleData, power, nameTransform, tickAngle, weaponImages, weaponMeta, subImages, spImages, stageImages, since, until, axisRange)}
     </div>
   )
 }
@@ -646,6 +648,7 @@ function renderChartBody(
   stageImages:   Map<string, string> | undefined,
   since:         string | null,
   until:         string | null,
+  axisRange:     { from: string; to: string } | null,
 ): ReactNode {
   // X 軸がブキ系(自分・味方・相手)のときだけ画像を有効化。他の groupBy では undefined。
   // 棒グラフの画像 tick と、散布図のツールチップアイコン(#626)で共有する。
@@ -667,7 +670,7 @@ function renderChartBody(
   if (chart.shape === 'line') {
     const metrics = chartMetrics(chart)
     if (metrics.length > 0) {
-      return <LineChart data={data} metrics={metrics} groupBy={chart.groupBy} power={power} each={isPowerEachChart(chart)} />
+      return <LineChart data={data} metrics={metrics} groupBy={chart.groupBy} power={power} each={isPowerEachChart(chart)} range={axisRange} />
     }
     return (
       <div className="chart-not-implemented">

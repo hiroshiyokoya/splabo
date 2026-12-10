@@ -7,7 +7,7 @@ import {
   METRIC_LABELS, AXIS_GROUP_LABELS, getMetric, formatMetric, axisGroupOf, winCountTooltipText,
   SCATTER_WIN_COUNT_METRICS, X_POWER_METRIC_RULE, isPowerMetric,
 } from '../../types'
-import { buildTimeSeries, bucketKeyOf, formatTickDate, formatBucketLabel, type TimeSeriesSlot } from '../../utils/timeBuckets'
+import { buildTimeSeries, bucketKeyOf, bucketKeyContaining, formatTickDate, formatBucketLabel, type TimeSeriesSlot } from '../../utils/timeBuckets'
 
 /**
  * 線の色（#436, #914）。テーマごとの `--line-1`〜`--line-8`（appSettings.ts）。
@@ -48,18 +48,43 @@ function formatBattleTime(playedAt: string): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/** 1 戦ごと（#935）の X 軸の目盛の日付。端末の時刻で出す。 */
-function formatBattleDay(playedAt: string): string {
-  const d = new Date(playedAt)
-  return `${d.getMonth() + 1}/${d.getDate()}`
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** `YYYY-MM-DD` のスプラの日の始まり（UTC 0 時 = 日本時間 9 時）の時刻。 */
+function dayStartMs(date: string): number {
+  return Date.parse(`${date}T00:00:00Z`)
 }
 
-/** 1 戦ごと（#935）の X 軸の目盛。日が変わる最初の試合に置き、8 本以下に間引く。 */
-function battleTicks(points: LinePoint[]): number[] {
-  const day = (p: LinePoint) => new Date(p.key).toDateString()
-  const starts = points.filter((p, i) => i === 0 || day(p) !== day(points[i - 1])).map(p => p.t)
-  const step = Math.ceil(starts.length / 8)
-  return starts.filter((_, i) => i % step === 0)
+/**
+ * 1 戦ごと（#937）の点の X。その日（スプラの日）の試合を、日の幅いっぱいに時刻の順で等間隔に並べる。
+ * 実際の時刻のままだと、2 時間遊んでもシーズンの横軸では 1 本の縦線に重なって読めない。
+ * `points` は played_at の昇順。
+ */
+function spreadInDay<T extends { key: string }>(points: T[]): (T & { t: number })[] {
+  const day = (p: T) => p.key.slice(0, 10)
+  const countOf = new Map<string, number>()
+  for (const p of points) countOf.set(day(p), (countOf.get(day(p)) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  return points.map(p => {
+    const d = day(p)
+    const i = seen.get(d) ?? 0
+    seen.set(d, i + 1)
+    return { ...p, t: dayStartMs(d) + ((i + 0.5) / countOf.get(d)!) * DAY_MS }
+  })
+}
+
+/**
+ * 1 戦ごと（#935, #937）の X 軸の目盛。スプラの日の始まりに置き、8 本以下に間引く。
+ * 横軸は実際の日時なので、Recharts に任せると半端な時刻に目盛が立つ。
+ */
+function dayTicks(lo: number, hi: number): number[] {
+  const first = Math.ceil(lo / DAY_MS) * DAY_MS
+  const days = Math.floor((hi - first) / DAY_MS) + 1
+  if (days <= 0) return []
+  const step = Math.ceil(days / 8)
+  const ticks: number[] = []
+  for (let t = first; t <= hi; t += step * DAY_MS) ticks.push(t)
+  return ticks
 }
 
 /** 線をシーズンごとに分けたときの 1 本ぶん（#935）。シーズンが無い線は 1 本のまま。 */
@@ -233,15 +258,17 @@ const axisLabelStyle = {
  *   （connectNulls={false}）。孤立バケット（両隣が欠測）は点のみ描かれる。
  * - X パワー・ブキチャレパワー（#914）は `power` から取る。値の無い期間をまたいで線をつなぐ。
  *   ブキチャレパワーはブキごとに 1 本ずつ線を引く。シーズンが変わるところでは線を切る（#935）。
- * - `each`（#935）のときは期間でまとめず、パワーの 1 点ずつを試合の順番で並べる。
+ * - `each`（#935）のときは期間でまとめず、パワーの 1 点ずつを試合の日に置く（#937）。
+ *   その日の試合は、日の幅いっぱいに時刻の順で等間隔に並べる。
  * - X 軸の範囲は、どれかの線に値がある最初のバケットから最後のバケットまで。
+ *   `range`（期間がシーズンのとき・#937）があれば、値が無くてもその範囲で出す。
  * - 勝率グループの軸は固定 0–100% スケール、その他は相対スケール。
  * - 勝率以外の Y 軸目盛は整数（#639）。回/バトルが 1.5 のように割れるのを防ぐ。
  * - ツールチップは Recharts 標準 Tooltip（#443）。全系列の値を 1 つにまとめて表示。
  * - 二軸時は Y 軸に軸グループ名を出し、凡例を左右の軸側へ寄せる（#463）。
  */
 export function LineChart({
-  data, metrics, groupBy, power, each = false, height = 260,
+  data, metrics, groupBy, power, each = false, range = null, height = 260,
 }: {
   data:     GroupedStatsRow[]
   metrics:  MetricKey[]
@@ -250,6 +277,8 @@ export function LineChart({
   power?:   PowerSeries | null
   /** 1 戦ごとの推移（#935）。`power` は 1 戦ごとの点、メトリクスはパワーだけのときに使う。 */
   each?:    boolean
+  /** 横軸の範囲（`YYYY-MM-DD`・両端を含む・#937）。期間がシーズンのときだけ。値が無くてもこの範囲で出す。 */
+  range?:   { from: string; to: string } | null
   height?:  number
 }) {
   const series = buildSeries(metrics, power)
@@ -258,13 +287,15 @@ export function LineChart({
     : []
   const valuesOf = (row: GroupedStatsRow | null, key: string) =>
     Object.fromEntries(series.map(ls => [ls.id, ls.value(row, key)]))
+  // 期間がシーズンのとき（#937）は、範囲の最初と最後の期間まで空の期間で埋める。
+  const rangeKeys = range ? [bucketKeyContaining(range.from, groupBy), bucketKeyContaining(range.to, groupBy)] : []
   const allPoints: LinePoint[] = each
-    // 1 戦ごと（#935）: 横軸は試合の順番。遊んでいない日は詰める。
-    ? [...new Set(powerKeys)].sort()
+    // 1 戦ごと（#935）: 横軸は試合の日（#937）。
+    ? spreadInDay([...new Set(powerKeys)].sort()
         .map(key => ({ key, values: valuesOf(null, key) }))
-        .filter(p => series.some(s => p.values[s.id] !== null))
-        .map((p, i) => ({ ...p, t: i, label: formatBattleTime(p.key), row: null }))
-    : buildTimeSeries(data, groupBy, powerKeys).map((s: TimeSeriesSlot) => {
+        .filter(p => series.some(s => p.values[s.id] !== null)))
+        .map(p => ({ ...p, label: formatBattleTime(p.key), row: null }))
+    : buildTimeSeries(data, groupBy, [...powerKeys, ...rangeKeys]).map((s: TimeSeriesSlot) => {
         const key = bucketKeyOf(new Date(s.t), groupBy)
         return {
           t:      s.t,
@@ -276,10 +307,19 @@ export function LineChart({
       })
   // X 軸は、選んだ線のどれかに値がある最初から最後まで（#914）。パワーだけを選んだとき、
   // 試合はあっても値の無い期間（X マッチ・チャレンジをしていない期間）から始めない。
+  // 期間がシーズンのとき（#937）は、値が無くてもシーズン初日から出すので切らない。
   const hasValue = (p: LinePoint) => series.some(s => p.values[s.id] !== null)
   const first = allPoints.findIndex(hasValue)
   const last  = allPoints.length - 1 - [...allPoints].reverse().findIndex(hasValue)
-  const chartData = first < 0 ? allPoints : allPoints.slice(first, last + 1)
+  const chartData = range || first < 0 ? allPoints : allPoints.slice(first, last + 1)
+
+  // 1 戦ごとの横軸の範囲（#937）。シーズンならその範囲、それ以外は点のある最初の日から最後の日まで。
+  // 点は日の幅いっぱいに並べるので、端の日も 1 日ぶんの幅を取る。
+  const eachFrom = range?.from ?? chartData[0]?.key.slice(0, 10)
+  const eachTo   = range?.to   ?? chartData[chartData.length - 1]?.key.slice(0, 10)
+  const eachDomain: [number, number] | null = each && eachFrom && eachTo
+    ? [dayStartMs(eachFrom), dayStartMs(eachTo) + DAY_MS - 1]
+    : null
 
   // 軸の左右割当: 最初に選んだ系列のグループ = 左軸、2 つ目に現れた別グループ = 右軸。
   // それ以降の同グループ系列は同じ軸に同居する（UI 側で軸グループは 2 つまでに制限済み）。
@@ -330,11 +370,9 @@ export function LineChart({
         <XAxis
           dataKey="t"
           type="number"
-          domain={['dataMin', 'dataMax']}
-          ticks={each ? battleTicks(chartData) : undefined}
-          tickFormatter={each
-            ? (i: number) => { const p = chartData[Math.round(i)]; return p ? formatBattleDay(p.key) : '' }
-            : formatTickDate}
+          domain={eachDomain ?? ['dataMin', 'dataMax']}
+          ticks={eachDomain ? dayTicks(eachDomain[0], eachDomain[1]) : undefined}
+          tickFormatter={formatTickDate}
           height={28}
           tick={{ fill: 'var(--text)', fontSize: 10, fontWeight: 600 } as object}
         />
