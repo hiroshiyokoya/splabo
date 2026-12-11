@@ -738,6 +738,7 @@ async fn import_env_zip(
             .by_index(i)
             .map_err(|e| format!("ZIP エントリ {i} 読み込み失敗: {e}"))?
             .name()
+            .map_err(|e| format!("ZIP エントリ {i} の名前を読めません: {e}"))?
             .to_string();
         let date = extract_date_from_path(&name);
         if !date.is_empty() {
