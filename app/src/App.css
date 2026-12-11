@@ -1160,6 +1160,9 @@ body {
    contain のままだと 24×24 の正方形にレターボックスで収まり、ほぼ見えなくなる。 */
 .book-name-icon--stage { width: 42px; height: 24px; object-fit: cover; border-radius: 3px; }
 .book-tr:hover { background: color-mix(in srgb, var(--text-muted) 10%, transparent); }
+/* 勝率順で 5 戦未満は対象外なので薄く出す（#940）。表の行とカードの両方。 */
+.book-tr--few,
+.book-card--few { opacity: 0.5; }
 
 /* ── Filter Bar ── */
 .filter-bar {

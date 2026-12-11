@@ -9,6 +9,7 @@ import { ViewToggle, getBookViews } from './ViewToggle'
 import { SortHeader } from './SortHeader'
 import { loadViewPrefs, saveViewPrefs } from '../utils/viewPrefs'
 import { winRateColor } from '../utils/heatmapColors'
+import { isFewForWinRate, winRateTier } from '../utils/chartSort'
 import { groupedStatsDisplayName } from '../i18n/displayName'
 
 /** ステージタブのソートキー。official_* は公式アプリ由来(ルール別通算勝率)。 */
@@ -213,6 +214,12 @@ export function StageBook({ filters }: { filters: Filters }) {
 
   const sorted = useMemo(() => {
     const copy = [...filtered]
+    // 勝率順は 5 戦以上 → 5 戦未満 の段に分け、逆にするのは段の中だけ（#940）。
+    if (sort === 'win_rate') {
+      const dir = reversed ? -1 : 1
+      return copy.sort((a, b) =>
+        winRateTier(a.total) - winRateTier(b.total) || dir * compareRows(a, b, sort, officialByName))
+    }
     copy.sort((a, b) => compareRows(a, b, sort, officialByName))
     if (reversed) copy.reverse()
     return copy
@@ -297,6 +304,7 @@ export function StageBook({ filters }: { filters: Filters }) {
               row={r}
               image={stageImages.get(r.name) ?? null}
               official={officialByName.get(r.name) ?? null}
+              few={sort === 'win_rate' && isFewForWinRate(r.total)}
               onClick={() => setSelected(r)}
             />
           ))}
@@ -363,7 +371,10 @@ function StageTable({ rows, stageImages, officialByName, sort, ascending, onSort
             const stageImg = stageImages.get(r.name) ?? null
             const official = officialByName.get(r.name) ?? null
             return (
-              <tr key={r.key} className="book-tr clickable-row" onClick={() => onSelect(r)}>
+              <tr key={r.key}
+                // 勝率順で 5 戦未満は対象外なので薄く出す（#940）
+                className={`book-tr clickable-row${sort === 'win_rate' && isFewForWinRate(r.total) ? ' book-tr--few' : ''}`}
+                onClick={() => onSelect(r)}>
                 <td className="book-td book-td--left">
                   <span className="book-name-cell">
                     {stageImg
@@ -402,10 +413,12 @@ function StageTable({ rows, stageImages, officialByName, sort, ascending, onSort
   )
 }
 
-function StageCard({ row, image, official, onClick }: {
+function StageCard({ row, image, official, few = false, onClick }: {
   row:      GroupedStatsRow
   image:    string | null
   official: StageRecord | null
+  /** 勝率順で 5 戦未満（対象外）なので薄く出す（#940） */
+  few?:     boolean
   onClick:  () => void
 }) {
   const { t } = useTranslation()
@@ -416,7 +429,7 @@ function StageCard({ row, image, official, onClick }: {
 
   return (
     <div
-      className="stage-card stage-card--clickable"
+      className={`stage-card stage-card--clickable${few ? ' book-card--few' : ''}`}
       onClick={onClick}
       role="button"
       tabIndex={0}
