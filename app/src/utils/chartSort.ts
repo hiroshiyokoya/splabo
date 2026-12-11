@@ -19,9 +19,12 @@ export function winRateTier(total: number): 0 | 1 | 2 {
   return total > 0 ? 1 : 2
 }
 
-/** 勝率順の対象外として薄く出す行か（#940）。遊んでいるが {@link WIN_RATE_MIN_BATTLES} 戦未満。 */
-export function isFewForWinRate(total: number): boolean {
-  return winRateTier(total) === 1
+/**
+ * 勝率順の対象外として薄く出す行か（#940, #942）。{@link WIN_RATE_MIN_BATTLES} 戦未満と未使用のどちらも。
+ * 未使用だけ普通の濃さだと、5 戦未満の薄い行の下でかえって目立つ。
+ */
+export function isOutOfWinRateRank(total: number): boolean {
+  return winRateTier(total) !== 0
 }
 
 export type ChartSortDir = 'desc' | 'asc'
