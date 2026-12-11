@@ -9,7 +9,7 @@ import { ViewToggle, getBookViews } from './ViewToggle'
 import { SortHeader } from './SortHeader'
 import { loadViewPrefs, saveViewPrefs } from '../utils/viewPrefs'
 import { winRateColor } from '../utils/heatmapColors'
-import { isFewForWinRate, winRateTier } from '../utils/chartSort'
+import { isOutOfWinRateRank, winRateTier } from '../utils/chartSort'
 import { weaponRecordDisplayName, weaponCategoryDisplayName, subWeaponDisplayName, specialWeaponDisplayName } from '../i18n/displayName'
 
 // 大きい数値を「12.3万」短縮表示。
@@ -388,7 +388,7 @@ export function WeaponBook({ filters }: { filters: Filters }) {
               image={weaponImages.get(w.name) ?? null}
               subImage={w.sub_weapon ? (subImages.get(w.sub_weapon) ?? null) : null}
               spImage={w.special_weapon ? (spImages.get(w.special_weapon) ?? null) : null}
-              few={sortKey === 'win_rate' && isFewForWinRate(statsByWeapon.get(w.name)?.total ?? 0)}
+              few={sortKey === 'win_rate' && isOutOfWinRateRank(statsByWeapon.get(w.name)?.total ?? 0)}
               onClick={() => setSelected(w)}
             />
           ))}
@@ -474,8 +474,8 @@ function WeaponTable({ rows, statsByWeapon, weaponImages, subImages, spImages, s
             const subImg   = w.sub_weapon     ? (subImages.get(w.sub_weapon)    ?? null) : null
             const spImg    = w.special_weapon ? (spImages.get(w.special_weapon) ?? null) : null
             const weaponImg = weaponImages.get(w.name) ?? null
-            // 勝率順で 5 戦未満は対象外なので薄く出す（#940）
-            const few = sortKey === 'win_rate' && isFewForWinRate(total)
+            // 勝率順で 5 戦未満・未使用は対象外なので薄く出す（#940, #942）
+            const few = sortKey === 'win_rate' && isOutOfWinRateRank(total)
             return (
               <tr key={w.name} className={`book-tr clickable-row${few ? ' book-tr--few' : ''}`} onClick={() => onSelect(w)}>
                 <td className="book-td book-td--left">
@@ -530,7 +530,7 @@ function WeaponCard({ weapon, avgStats, image, subImage, spImage, few = false, o
   image:    string | null
   subImage: string | null
   spImage:  string | null
-  /** 勝率順で 5 戦未満（対象外）なので薄く出す（#940） */
+  /** 勝率順で 5 戦未満・未使用（対象外）なので薄く出す（#940, #942） */
   few?:     boolean
   onClick:  () => void
 }) {

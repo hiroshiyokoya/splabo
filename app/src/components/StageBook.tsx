@@ -9,7 +9,7 @@ import { ViewToggle, getBookViews } from './ViewToggle'
 import { SortHeader } from './SortHeader'
 import { loadViewPrefs, saveViewPrefs } from '../utils/viewPrefs'
 import { winRateColor } from '../utils/heatmapColors'
-import { isFewForWinRate, winRateTier } from '../utils/chartSort'
+import { isOutOfWinRateRank, winRateTier } from '../utils/chartSort'
 import { groupedStatsDisplayName } from '../i18n/displayName'
 
 /** ステージタブのソートキー。official_* は公式アプリ由来(ルール別通算勝率)。 */
@@ -304,7 +304,7 @@ export function StageBook({ filters }: { filters: Filters }) {
               row={r}
               image={stageImages.get(r.name) ?? null}
               official={officialByName.get(r.name) ?? null}
-              few={sort === 'win_rate' && isFewForWinRate(r.total)}
+              few={sort === 'win_rate' && isOutOfWinRateRank(r.total)}
               onClick={() => setSelected(r)}
             />
           ))}
@@ -372,8 +372,8 @@ function StageTable({ rows, stageImages, officialByName, sort, ascending, onSort
             const official = officialByName.get(r.name) ?? null
             return (
               <tr key={r.key}
-                // 勝率順で 5 戦未満は対象外なので薄く出す（#940）
-                className={`book-tr clickable-row${sort === 'win_rate' && isFewForWinRate(r.total) ? ' book-tr--few' : ''}`}
+                // 勝率順で 5 戦未満・未使用は対象外なので薄く出す（#940, #942）
+                className={`book-tr clickable-row${sort === 'win_rate' && isOutOfWinRateRank(r.total) ? ' book-tr--few' : ''}`}
                 onClick={() => onSelect(r)}>
                 <td className="book-td book-td--left">
                   <span className="book-name-cell">
@@ -417,7 +417,7 @@ function StageCard({ row, image, official, few = false, onClick }: {
   row:      GroupedStatsRow
   image:    string | null
   official: StageRecord | null
-  /** 勝率順で 5 戦未満（対象外）なので薄く出す（#940） */
+  /** 勝率順で 5 戦未満・未使用（対象外）なので薄く出す（#940, #942） */
   few?:     boolean
   onClick:  () => void
 }) {
