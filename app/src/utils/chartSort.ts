@@ -9,6 +9,21 @@ export const CHART_BAR_TOP_N = 14
 /** 勝率ソート時に候補へ入れる最低バトル数。 */
 export const WIN_RATE_MIN_BATTLES = 5
 
+/**
+ * ブキタブ・ステージタブを勝率で並べるときの段（#940）。
+ * 0 = {@link WIN_RATE_MIN_BATTLES} 戦以上、1 = それ未満、2 = 未使用。
+ * 表は全部の行を見せるので外さずに、この順で下に回す。並びを逆にしても段の順は変えない。
+ */
+export function winRateTier(total: number): 0 | 1 | 2 {
+  if (total >= WIN_RATE_MIN_BATTLES) return 0
+  return total > 0 ? 1 : 2
+}
+
+/** 勝率順の対象外として薄く出す行か（#940）。遊んでいるが {@link WIN_RATE_MIN_BATTLES} 戦未満。 */
+export function isFewForWinRate(total: number): boolean {
+  return winRateTier(total) === 1
+}
+
 export type ChartSortDir = 'desc' | 'asc'
 
 /**

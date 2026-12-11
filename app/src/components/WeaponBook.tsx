@@ -9,6 +9,7 @@ import { ViewToggle, getBookViews } from './ViewToggle'
 import { SortHeader } from './SortHeader'
 import { loadViewPrefs, saveViewPrefs } from '../utils/viewPrefs'
 import { winRateColor } from '../utils/heatmapColors'
+import { isFewForWinRate, winRateTier } from '../utils/chartSort'
 import { weaponRecordDisplayName, weaponCategoryDisplayName, subWeaponDisplayName, specialWeaponDisplayName } from '../i18n/displayName'
 
 // 大きい数値を「12.3万」短縮表示。
@@ -215,13 +216,18 @@ export function WeaponBook({ filters }: { filters: Filters }) {
       if (ad === 0) return (ak + aa) > 0 ? Number.POSITIVE_INFINITY : null
       return (ak + aa) / ad
     }
+    // 勝率順は 5 戦以上 → 5 戦未満 → 未使用 の段に分け、逆にするのは段の中だけ（#940）。
+    if (sortKey === 'win_rate') {
+      const dir = reversed ? -1 : 1
+      return [...arr].sort((a, b) =>
+        winRateTier(total(a)) - winRateTier(total(b)) || dir * cmpNum(winRate(a), winRate(b)))
+    }
     const sorted = [...arr].sort((a, b) => {
       switch (sortKey) {
         case 'total':             return total(b) - total(a)
         case 'wins':              return wins(b)  - wins(a)
         case 'loses':             return loses(b) - loses(a)
         case 'draws':             return draws(b) - draws(a)
-        case 'win_rate':          return cmpNum(winRate(a), winRate(b))
         case 'avg_kill':          return cmpNum(avgKill(a), avgKill(b))
         case 'avg_assist':        return cmpNum(avgAssist(a), avgAssist(b))
         case 'avg_death':         return cmpNumAsc(avgDeath(a), avgDeath(b))
@@ -382,6 +388,7 @@ export function WeaponBook({ filters }: { filters: Filters }) {
               image={weaponImages.get(w.name) ?? null}
               subImage={w.sub_weapon ? (subImages.get(w.sub_weapon) ?? null) : null}
               spImage={w.special_weapon ? (spImages.get(w.special_weapon) ?? null) : null}
+              few={sortKey === 'win_rate' && isFewForWinRate(statsByWeapon.get(w.name)?.total ?? 0)}
               onClick={() => setSelected(w)}
             />
           ))}
@@ -467,8 +474,10 @@ function WeaponTable({ rows, statsByWeapon, weaponImages, subImages, spImages, s
             const subImg   = w.sub_weapon     ? (subImages.get(w.sub_weapon)    ?? null) : null
             const spImg    = w.special_weapon ? (spImages.get(w.special_weapon) ?? null) : null
             const weaponImg = weaponImages.get(w.name) ?? null
+            // 勝率順で 5 戦未満は対象外なので薄く出す（#940）
+            const few = sortKey === 'win_rate' && isFewForWinRate(total)
             return (
-              <tr key={w.name} className="book-tr clickable-row" onClick={() => onSelect(w)}>
+              <tr key={w.name} className={`book-tr clickable-row${few ? ' book-tr--few' : ''}`} onClick={() => onSelect(w)}>
                 <td className="book-td book-td--left">
                   <span className="book-name-cell">
                     {weaponImg
@@ -515,12 +524,14 @@ function WeaponTable({ rows, statsByWeapon, weaponImages, subImages, spImages, s
   )
 }
 
-function WeaponCard({ weapon, avgStats, image, subImage, spImage, onClick }: {
+function WeaponCard({ weapon, avgStats, image, subImage, spImage, few = false, onClick }: {
   weapon:   WeaponRecord
   avgStats: GroupedStatsRow | null
   image:    string | null
   subImage: string | null
   spImage:  string | null
+  /** 勝率順で 5 戦未満（対象外）なので薄く出す（#940） */
+  few?:     boolean
   onClick:  () => void
 }) {
   const { t } = useTranslation()
@@ -585,7 +596,7 @@ function WeaponCard({ weapon, avgStats, image, subImage, spImage, onClick }: {
   ] : []
 
   return (
-    <div className="weapon-card weapon-card--clickable" onClick={onClick} role="button" tabIndex={0}
+    <div className={`weapon-card weapon-card--clickable${few ? ' book-card--few' : ''}`} onClick={onClick} role="button" tabIndex={0}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick() } }}
     >
       <div className="weapon-card-icon-wrap">
