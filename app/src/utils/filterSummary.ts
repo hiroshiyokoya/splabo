@@ -41,6 +41,7 @@ export const LOBBY_OPTIONS = [
   { key: 'splatfest_open' },
   { key: 'splatfest_challenge' },
   { key: 'event' },
+  { key: 'private' },
 ]
 
 export const RULE_OPTIONS = [
