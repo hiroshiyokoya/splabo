@@ -608,7 +608,8 @@ async fn upsert_map_id(pool: &DbPool, key: &str, name: Option<&str>) -> Result<O
 /// （rule_id / raw_json / my_team / other_teams 等が無い）。`INSERT OR REPLACE` で
 /// 既存行を上書きしてしまうと `detail_fetched` も DEFAULT 0 に戻り、すべての
 /// 詳細情報が消えて再フェッチが走るループになる。既存行はそのまま温存する。
-async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<(), String> {
+/// 書き込んだら `true`、スキップしたら `false`（既存 id の `INSERT OR IGNORE` も `true`）。
+async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<bool, String> {
     let lobby_id  = old_mode_to_lobby_id(&row.mode);
     // rule は list クエリでは空文字。詳細クエリで埋まる前提で NULL を許容する。
     let rule_id   = if row.rule.is_empty() { None } else { old_rule_to_rule_id(&row.rule) };
@@ -628,7 +629,7 @@ async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<(), Strin
             row.weapon,
             row.stage,
         );
-        return Ok(());
+        return Ok(false);
     };
     // rule が指定されているのに未知 slug の場合は warn しておく (引き続き NULL で挿入)。
     if !row.rule.is_empty() && rule_id.is_none() {
@@ -639,6 +640,23 @@ async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<(), Strin
         );
     }
 
+    // stat.ink と同じ uuid（SplatNet の id から UUID v5）を入れる。stat.ink から取り込んだ同じ試合
+    // （id も uuid も stat.ink の UUID）が先にあれば、別の id で 2 件目を入れない（#945）。
+    let uuid = crate::statink::battle_uuid(&row.id);
+    let dup = sqlx::query("SELECT 1 FROM battle WHERE uuid = ? AND id <> ? LIMIT 1")
+        .bind(&uuid)
+        .bind(&row.id)
+        .fetch_optional(pool.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    if dup.is_some() {
+        log::info!(
+            "[shadow] 取り込み済みの試合と同じなのでスキップ id={}",
+            &row.id[..row.id.len().min(20)],
+        );
+        return Ok(false);
+    }
+
     let kill_or_assist = row.kill + row.assist;
     let is_knockout: Option<i64> = knockout_flag(row.knockout.as_deref());
     // ウデマエ・X パワーの前後は JSON から取り出す（#912）。
@@ -646,14 +664,15 @@ async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<(), Strin
 
     sqlx::query(
         "INSERT OR IGNORE INTO battle
-            (id, played_at, lobby_id, rule_id, map_id, result_id, weapon_id,
+            (id, uuid, played_at, lobby_id, rule_id, map_id, result_id, weapon_id,
              is_knockout, kill, assist, kill_or_assist, death, special, inked, duration,
              rank_before, rank_before_s_plus, rank_after, rank_after_s_plus,
              x_power_before, x_power_after, raw_json, fetched_at, statink_uuid, parent_json,
              knockout, sub_weapon, special_weapon, awards, my_team, other_teams)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
+    .bind(&uuid)
     .bind(&row.played_at)
     .bind(lobby_id)
     .bind(rule_id)
@@ -688,7 +707,7 @@ async fn shadow_write_battle(pool: &DbPool, row: &BattleRow) -> Result<(), Strin
     .await
     .map_err(|e| format!("shadow battle insert 失敗 id={}: {e}", row.id))?;
 
-    Ok(())
+    Ok(true)
 }
 
 /// 新スキーマの `battle_player` テーブルに `INSERT OR IGNORE` する（シャドウライト）。
@@ -747,13 +766,10 @@ pub async fn insert_battles(pool: &DbPool, rows: Vec<BattleRow>) -> Result<usize
             .map_err(|e| e.to_string())?
             .is_some();
 
-        if let Err(e) = shadow_write_battle(pool, &row).await {
-            log::warn!("[battle insert] {e}");
-            continue;
-        }
-
-        if !existed {
-            inserted += 1;
+        match shadow_write_battle(pool, &row).await {
+            Ok(true) if !existed => inserted += 1,
+            Ok(_) => {}
+            Err(e) => log::warn!("[battle insert] {e}"),
         }
     }
     Ok(inserted)
@@ -6604,6 +6620,32 @@ mod rank_power_tests {
         assert_eq!(rank_power_from_json("not json", Some("{")), RankPower::default());
         let statink = r#"{"rank_before":{"key":"s+"},"x_power_before":2000.0}"#;
         assert_eq!(rank_power_from_json(statink, None), RankPower::default());
+    }
+
+    /// SplatNet の行には stat.ink と同じ uuid を入れ、stat.ink から取り込んだ同じ試合が先にあれば
+    /// 2 件目を入れない（数えもしない）（#945）。
+    #[tokio::test]
+    async fn skips_battle_already_imported_from_statink() {
+        let pool = pool().await;
+        let splatnet_id = "VnNIaXN0b3J5RGV0YWlsLXUtcGx0ZXN0OlBSSVZBVEU6MjAyNjEyMjRUMDAwMDAwXzAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMQ==";
+        let uuid = crate::statink::battle_uuid(splatnet_id);
+
+        // stat.ink から取り込んだ行の代わり（id も uuid も stat.ink の UUID）
+        assert_eq!(insert_battles(&pool, vec![row(&uuid, "private", serde_json::json!({}), None)]).await.unwrap(), 1);
+        sqlx::query("UPDATE battle SET uuid = id WHERE id = ?").bind(&uuid).execute(pool.as_ref()).await.unwrap();
+
+        assert_eq!(insert_battles(&pool, vec![row(splatnet_id, "private", serde_json::json!({}), None)]).await.unwrap(), 0);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM battle").fetch_one(pool.as_ref()).await.unwrap();
+        assert_eq!(n, 1);
+
+        // 取り込みと重ならない試合は入り、uuid も入る
+        let other = "VnNIaXN0b3J5RGV0YWlsLXUtb3RoZXI=";
+        assert_eq!(insert_battles(&pool, vec![row(other, "private", serde_json::json!({}), None)]).await.unwrap(), 1);
+        let stored: Option<String> = sqlx::query_scalar("SELECT uuid FROM battle WHERE id = ?")
+            .bind(other).fetch_one(pool.as_ref()).await.unwrap();
+        assert_eq!(stored, Some(crate::statink::battle_uuid(other)));
+        // 同じ id をもう一度入れても数えない
+        assert_eq!(insert_battles(&pool, vec![row(other, "private", serde_json::json!({}), None)]).await.unwrap(), 0);
     }
 
     /// 一覧で入れた時点でウデマエと確定後 X パワーが入り、詳細を取ると X パワーの前が埋まる。
