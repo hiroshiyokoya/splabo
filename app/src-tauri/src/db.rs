@@ -350,7 +350,7 @@ fn knockout_flag(knockout: Option<&str>) -> Option<i64> {
 
 /// 旧 `battles.mode` の slug を新 `lobby.id` に変換する。
 /// 未知の値は `None` を返し、呼び出し元で migration をスキップする。
-fn old_mode_to_lobby_id(mode: &str) -> Option<i64> {
+pub(crate) fn old_mode_to_lobby_id(mode: &str) -> Option<i64> {
     match mode {
         "regular"           => Some(1),
         "bankara_open"      => Some(2),

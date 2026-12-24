@@ -443,6 +443,7 @@ const MODE_LABELS: Record<string, string> = liveLabels('labels.mode', {
   'splatfest':           'フェス',              // フィルター・ダッシュボード用
   'splatfest_open':      'フェス(オープン)',     // バトルログ行表示用
   'splatfest_challenge': 'フェス(チャレンジ)',   // バトルログ行表示用
+  'private':             'プライベート',
   // 旧形式(後方互換)
   'BANKARA':  'バンカラ',
   'REGULAR':  'レギュラー',

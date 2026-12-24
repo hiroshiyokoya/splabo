@@ -58,6 +58,7 @@ function lobbyOptions(t: TFunction) {
     { key: 'splatfest_open',    label: t('filter.lobby_splatfest_open') },
     { key: 'splatfest_challenge', label: t('filter.lobby_splatfest_challenge') },
     { key: 'event',             label: t('filter.lobby_event') },
+    { key: 'private',           label: t('filter.lobby_private') },
   ]
 }
 

@@ -15,6 +15,8 @@ const HASH_XMATCH: &str = "eb5996a12705c2e94813a62e05c0dc419aad2811b8d49d53e5732
 // ⚠ 注意: このハッシュは Nintendo 側で廃止されている可能性がある。
 // 実機で叩いて `persisted query does not exist` が出たら、splatnet3-types の最新ハッシュに差し替えること。
 const HASH_EVENT: &str = "e47f9aac5599f75c842335ef0ab8f4c640e8bf2afe588a3b1d4b480ee79198ac";
+// プライベートマッチ（PrivateBattleHistoriesQuery）。値は s3s utils.py のハッシュ（#945）。
+const HASH_PRIVATE: &str = "fef94f39b9eeac6b2fac4de43bc0442c16a9f2df95f4d367dd8a79d7c5ed5ce7";
 const HASH_DETAIL:   &str = "94faa2ff992222d11ced55e0f349920a82ac50f414ae33c83d1d1c9d8161c5dd";
 // HistoryRecordQuery（使ったブキ＋カテゴリ）。ハッシュは s3s / splatnet3-types を参照。
 const HASH_WEAPONS:  &str = "a654ecc80161a7ca5c38761c1d9e502d405eae764e2d343618b9c74b1dc0a80f";
@@ -174,6 +176,17 @@ fn parse_stage(node: &serde_json::Value) -> (String, Option<String>) {
 /// レギュラーバトル1件のレスポンスノードから BattleRow を生成する。
 /// `parent` は historyGroup の親（レギュラーには無いので常に None）。
 fn parse_regular_node(node: &serde_json::Value, fetched_at: &str, parent: Option<&serde_json::Value>) -> BattleRow {
+    parse_fixed_mode_node(node, fetched_at, parent, "regular")
+}
+
+/// モードが一覧の種類だけで決まるバトル（レギュラー・イベント・プライベート）1 件から BattleRow を作る。
+/// rule はバトルごとに vsRule から決める。
+fn parse_fixed_mode_node(
+    node: &serde_json::Value,
+    fetched_at: &str,
+    parent: Option<&serde_json::Value>,
+    mode: &str,
+) -> BattleRow {
     let id = str_val(node, "id");
     let played_at = get_played_at(node);
     let rule_raw = node.pointer("/vsRule/rule").and_then(|x| x.as_str()).unwrap_or("");
@@ -186,7 +199,7 @@ fn parse_regular_node(node: &serde_json::Value, fetched_at: &str, parent: Option
     BattleRow {
         id,
         played_at,
-        mode: "regular".to_string(),
+        mode: mode.to_string(),
         rule,
         stage,
         stage_name,
@@ -336,51 +349,7 @@ fn parse_xmatch_node(node: &serde_json::Value, fetched_at: &str, parent: Option<
 /// `parent` はイベントの historyGroup 親（leagueMatchHistoryGroup）。
 /// mode は常に "event"（lobby=event(5) に対応）。rule はバトルごとに vsRule から決める。
 fn parse_event_node(node: &serde_json::Value, fetched_at: &str, parent: Option<&serde_json::Value>) -> BattleRow {
-    let id = str_val(node, "id");
-    let played_at = get_played_at(node);
-    let rule_raw = node.pointer("/vsRule/rule").and_then(|x| x.as_str()).unwrap_or("");
-    let rule = rule_to_slug(rule_raw);
-    let (stage, stage_name) = parse_stage(node);
-    let (weapon, kill, death, assist, special, inked) = parse_my_result(node);
-    let result = parse_judgement(node);
-    let duration = i64_val(node, "duration");
-
-    BattleRow {
-        id,
-        played_at,
-        mode: "event".to_string(),
-        rule,
-        stage,
-        stage_name,
-        stage_name_en: None,
-        weapon,
-        weapon_name_ja: None,
-        weapon_name_en: None,
-        result,
-        kill,
-        death,
-        assist,
-        special,
-        inked,
-        duration,
-        rank_before: None,
-        rank_after: None,
-        x_power: None,
-        raw_json: node.to_string(),
-        fetched_at: fetched_at.to_string(),
-        knockout: None,
-        sub_weapon: None,
-        special_weapon: None,
-        awards: None,
-        my_team: None,
-        other_teams: None,
-        statink_uuid: None,
-        parent_json: parent.map(|p| p.to_string()),
-        set_index: None,
-        set_win: None,
-        set_lose: None,
-        set_is_promo: None,
-    }
+    parse_fixed_mode_node(node, fetched_at, parent, "event")
 }
 
 /// VsHistoryListQuery のノードからブキ名・inked を抽出する。
@@ -463,6 +432,7 @@ fn extract_battle_nodes(
         "bankaraBattleHistories",
         "xBattleHistories",
         "eventBattleHistories",
+        "privateBattleHistories",
     ];
 
     for key in &history_keys {
@@ -554,7 +524,7 @@ fn extract_parent_for_group(group: &serde_json::Value) -> Option<serde_json::Val
 // 公開 API
 // ---------------------------------------------------------------------------
 
-/// レギュラー・バンカラ・Xマッチのバトル履歴を SplatNet3 から取得し DB に保存する。
+/// レギュラー・バンカラ・Xマッチ・イベント・プライベートのバトル履歴を SplatNet3 から取得し DB に保存する。
 /// 新規保存件数の合計を返す。
 pub async fn fetch_and_store_battles(
     pool: &DbPool,
@@ -637,11 +607,48 @@ pub async fn fetch_and_store_battles(
         None => Vec::new(),
     };
 
+    // --- プライベートマッチ（#945）---
+    // イベントと同じく、ハッシュが使えなくなっていたらプライベートだけ飛ばしてほかは続ける。
+    // HTTP 200 でも `errors` だけが返ることがあるので、プライベートの欄があるかまで確かめる。
+    let private_resp = match graphql_request(client, bullet_token, country, language, HASH_PRIVATE, None).await {
+        Ok(r) if r.pointer("/data/privateBattleHistories").is_some_and(|v| !v.is_null()) => Some(r),
+        Ok(r) => {
+            log::warn!(
+                "プライベートマッチ取得スキップ: 応答に privateBattleHistories が無い ({}) — HASH_PRIVATE ({}) を確認すること。",
+                graphql_error_messages(&r).unwrap_or_else(|| "errors なし".to_string()),
+                HASH_PRIVATE
+            );
+            None
+        }
+        Err(e) => {
+            log::warn!(
+                "プライベートマッチ取得スキップ: {e} — HASH_PRIVATE ({}) が廃止された可能性。\
+                 s3s 等で有効な PrivateBattleHistoriesQuery ハッシュに差し替えること。",
+                HASH_PRIVATE
+            );
+            None
+        }
+    };
+    let private_pairs = match &private_resp {
+        Some(resp) => {
+            let pairs = extract_battle_nodes(resp);
+            let private_rows: Vec<BattleRow> = pairs
+                .iter()
+                .map(|(n, p)| parse_fixed_mode_node(n, &fetched_at, p.as_ref(), "private"))
+                .collect();
+            log::info!("[private] 一覧 {} 件", private_rows.len());
+            total_inserted += crate::db::insert_battles(pool, private_rows).await?;
+            pairs
+        }
+        None => Vec::new(),
+    };
+
     // --- 画像キャッシュ ---
     let all_nodes = regular_pairs.iter().map(|(n, _)| *n)
         .chain(bankara_pairs.iter().map(|(n, _)| *n))
         .chain(xmatch_pairs.iter().map(|(n, _)| *n))
-        .chain(event_pairs.iter().map(|(n, _)| *n));
+        .chain(event_pairs.iter().map(|(n, _)| *n))
+        .chain(private_pairs.iter().map(|(n, _)| *n));
     let image_targets = collect_image_targets(all_nodes);
     for (kind, name, url) in image_targets {
         if let Err(e) = crate::images::download_and_cache(app, client, &kind, &name, &url).await {
@@ -698,6 +705,60 @@ async fn graphql_detail_request(
     resp.json::<serde_json::Value>()
         .await
         .map_err(|e| format!("詳細クエリレスポンス解析失敗: {e}"))
+}
+
+/// 詳細（vsHistoryDetail）の vsMode から、保存するモード（lobby のキー）を決める。
+fn detail_mode(detail: &serde_json::Value, id: &str) -> String {
+    let vsmode_raw = detail.pointer("/vsMode/mode").and_then(|v| v.as_str()).unwrap_or("");
+    match vsmode_raw {
+        "REGULAR" => "regular".to_string(),
+        "BANKARA" => {
+            let bm = detail.pointer("/bankaraMatch/mode")
+                .and_then(|v| v.as_str()).unwrap_or("");
+            if bm == "CHALLENGE" { "bankara_challenge".to_string() } else { "bankara_open".to_string() }
+        }
+        "X_MATCH" => "x".to_string(),
+        // イベントマッチは SplatNet3 内部では「リーグマッチ」扱いで vsMode.mode = "LEAGUE"。
+        // VsMode.id は VsMode-51（base64: "VnNNb2RlLTUx"）。詳細クエリには leagueMatch ノードが付く。
+        // EventBattleHistoriesQuery の historyGroup には leagueMatchHistoryGroup が入ることからも
+        // イベント＝リーグ系であることが確認できる。lobby=event(5) に正規化する。
+        "LEAGUE" => "event".to_string(),
+        "PRIVATE" => "private".to_string(),
+        "FEST" => {
+            // オープン/チャレンジの判定（#293 / #306）。
+            //
+            // festMatch.mode は VsHistoryDetail に存在しない（実 DB のフェス戦を全数調査して確認）。
+            // これに依存していたため、以前は全て splatfest_open に誤分類されていた。
+            //
+            // 実データ（オープン 45 戦）で確認できた事実:
+            //   - vsMode は全件 {"id":"VnNNb2RlLTY=","mode":"FEST"}（= VsMode-6）
+            //   - festMatch のキーは conchShell / contribution / dragonMatchType / jewel / myFestPower
+            //   - myFestPower は全件 null（＝オープンにはフェスパワーが無い）
+            //
+            // フェスパワー（myFestPower）はチャレンジにしか付かないので、これを主たる根拠にする。
+            // stat.ink 送信側（statink.rs）が使う VsMode-7 判定も OR で併用しておく
+            // （チャレンジ戦のサンプルが手元に無く、どちらが真の判別材料か確証が無いため）。
+            // オープンはどちらの条件も満たさないので、併用しても誤判定は起きない。
+            let vsmode_id = detail.pointer("/vsMode/id").and_then(|v| v.as_str()).unwrap_or("");
+            let has_fest_power = detail
+                .pointer("/festMatch/myFestPower")
+                .map(|v| !v.is_null())
+                .unwrap_or(false);
+            if vsmode_id == "VnNNb2RlLTc=" || has_fest_power {
+                "splatfest_challenge".to_string()
+            } else {
+                // オープン（VsMode-6）とトリカラ（VsMode-8）。トリカラも lobby は open 扱いに
+                // して詳細更新のスキップ（無限リトライ）を防ぎ、バトルリスト表示側で
+                // vsRule=TRI_COLOR により別途除外する。
+                "splatfest_open".to_string()
+            }
+        }
+        ""        => String::new(),
+        other     => {
+            log::warn!("未知の vsMode/mode: {} (id={})", other, id);
+            other.to_lowercase()
+        }
+    }
 }
 
 /// detail_fetched=0 のバトルに VsHistoryDetailQuery を発行して K/D/A を更新する。
@@ -761,55 +822,7 @@ pub async fn fetch_and_update_details(
         let rule_raw = detail.pointer("/vsRule/rule").and_then(|v| v.as_str()).unwrap_or("");
         let rule = rule_to_slug(rule_raw);
 
-        let vsmode_raw = detail.pointer("/vsMode/mode").and_then(|v| v.as_str()).unwrap_or("");
-        let mode: String = match vsmode_raw {
-            "REGULAR" => "regular".to_string(),
-            "BANKARA" => {
-                let bm = detail.pointer("/bankaraMatch/mode")
-                    .and_then(|v| v.as_str()).unwrap_or("");
-                if bm == "CHALLENGE" { "bankara_challenge".to_string() } else { "bankara_open".to_string() }
-            }
-            "X_MATCH" => "x".to_string(),
-            // イベントマッチは SplatNet3 内部では「リーグマッチ」扱いで vsMode.mode = "LEAGUE"。
-            // VsMode.id は VsMode-51（base64: "VnNNb2RlLTUx"）。詳細クエリには leagueMatch ノードが付く。
-            // EventBattleHistoriesQuery の historyGroup には leagueMatchHistoryGroup が入ることからも
-            // イベント＝リーグ系であることが確認できる。lobby=event(5) に正規化する。
-            "LEAGUE" => "event".to_string(),
-            "FEST" => {
-                // オープン/チャレンジの判定（#293 / #306）。
-                //
-                // festMatch.mode は VsHistoryDetail に存在しない（実 DB のフェス戦を全数調査して確認）。
-                // これに依存していたため、以前は全て splatfest_open に誤分類されていた。
-                //
-                // 実データ（オープン 45 戦）で確認できた事実:
-                //   - vsMode は全件 {"id":"VnNNb2RlLTY=","mode":"FEST"}（= VsMode-6）
-                //   - festMatch のキーは conchShell / contribution / dragonMatchType / jewel / myFestPower
-                //   - myFestPower は全件 null（＝オープンにはフェスパワーが無い）
-                //
-                // フェスパワー（myFestPower）はチャレンジにしか付かないので、これを主たる根拠にする。
-                // stat.ink 送信側（statink.rs）が使う VsMode-7 判定も OR で併用しておく
-                // （チャレンジ戦のサンプルが手元に無く、どちらが真の判別材料か確証が無いため）。
-                // オープンはどちらの条件も満たさないので、併用しても誤判定は起きない。
-                let vsmode_id = detail.pointer("/vsMode/id").and_then(|v| v.as_str()).unwrap_or("");
-                let has_fest_power = detail
-                    .pointer("/festMatch/myFestPower")
-                    .map(|v| !v.is_null())
-                    .unwrap_or(false);
-                if vsmode_id == "VnNNb2RlLTc=" || has_fest_power {
-                    "splatfest_challenge".to_string()
-                } else {
-                    // オープン（VsMode-6）とトリカラ（VsMode-8）。トリカラも lobby は open 扱いに
-                    // して詳細更新のスキップ（無限リトライ）を防ぎ、バトルリスト表示側で
-                    // vsRule=TRI_COLOR により別途除外する。
-                    "splatfest_open".to_string()
-                }
-            }
-            ""        => String::new(),
-            other     => {
-                log::warn!("未知の vsMode/mode: {} (id={})", other, id);
-                other.to_lowercase()
-            }
-        };
+        let mode = detail_mode(detail, id);
 
         if let Err(e) = crate::db::update_battle_detail(
             pool, id, kill, death, assist, special, inked, &detail.to_string(),
@@ -1559,6 +1572,48 @@ mod set_group_tests {
         );
         let none = serde_json::json!({ "data": { "xBattleHistories": { "summary": null } } });
         assert_eq!(x_power_summary(&none), None);
+    }
+}
+
+#[cfg(test)]
+mod private_battle_tests {
+    use super::*;
+
+    /// PrivateBattleHistoriesQuery の応答からも試合を取り出し、モードを private にする（#945）。
+    #[test]
+    fn private_histories_are_extracted_as_private() {
+        let resp = serde_json::json!({ "data": {
+            "privateBattleHistories": { "historyGroups": { "nodes": [
+                { "historyDetails": { "nodes": [
+                    { "id": "p2", "vsRule": { "rule": "AREA" } },
+                    { "id": "p1", "vsRule": { "rule": "TURF_WAR" } }
+                ] } }
+            ] } }
+        } });
+        let pairs = extract_battle_nodes(&resp);
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs.iter().all(|(_, p)| p.is_none()));
+
+        let rows: Vec<BattleRow> = pairs
+            .iter()
+            .map(|(n, p)| parse_fixed_mode_node(n, "2026-12-24T00:00:00Z", p.as_ref(), "private"))
+            .collect();
+        assert_eq!(rows[0].id, "p2");
+        assert!(rows.iter().all(|r| r.mode == "private"));
+        assert_eq!(rows[0].rule, rule_to_slug("AREA"));
+        // 保存時に lobby=private(8) に変換できるキーであること
+        assert_eq!(crate::db::old_mode_to_lobby_id("private"), Some(8));
+    }
+
+    /// 詳細の vsMode が PRIVATE なら private にする（未知のモード扱いにしない）。
+    #[test]
+    fn detail_mode_maps_private_and_others() {
+        let d = |mode: &str| serde_json::json!({ "vsMode": { "mode": mode } });
+        assert_eq!(detail_mode(&d("PRIVATE"), "id"), "private");
+        assert_eq!(detail_mode(&d("REGULAR"), "id"), "regular");
+        assert_eq!(detail_mode(&d("LEAGUE"), "id"), "event");
+        assert_eq!(detail_mode(&d("X_MATCH"), "id"), "x");
+        assert_eq!(detail_mode(&serde_json::json!({}), "id"), "");
     }
 }
 
