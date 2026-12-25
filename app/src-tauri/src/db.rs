@@ -3201,7 +3201,7 @@ pub async fn populate_weapons_from_battles(pool: &DbPool) -> Result<usize, Strin
 /// 適用済みマイグレーションの最新版。**新しい `if current_version < N` ブロックを足したら
 /// 必ずここを N に更新する。** 更新を忘れると `migrate_battle_ids` 冒頭の早期 return に
 /// 阻まれ、追加したマイグレーションが一度も実行されない（#206・#306 の再発防止）。
-const LATEST_MIGRATION_VERSION: i64 = 28;
+const LATEST_MIGRATION_VERSION: i64 = 29;
 
 /// version 2: mode 判定バグ修正版で全件再処理
 /// version 3: kill カウントを kill_or_assist から実キル数に修正
@@ -3231,6 +3231,7 @@ const LATEST_MIGRATION_VERSION: i64 = 28;
 /// version 26: ウデマエ・X パワーの前後を raw_json / parent_json から埋め直す (#912)
 /// version 27: 同じセットのバトルを束ねる battle.set_key を追加 (#916)
 /// version 28: 今の X パワーとウデマエを置く player_status を追加 (#913)
+/// version 29: v13 のあとに SplatNet から入れた行の battle.uuid を埋め、uuid に索引を張る (#947)
 ///
 /// ⚠ **マイグレーションを追加したら `LATEST_MIGRATION_VERSION` も必ず上げること。**
 ///    ここが古いままだと早期 return に阻まれて新しい版が一度も走らない（#206 / #306 / #712 で 3 度踏んだ）。
@@ -4089,9 +4090,9 @@ pub async fn migrate_battle_ids(pool: &DbPool) -> Result<usize, String> {
         let mut filled = 0usize;
         for row in &rows {
             let id: String = row.get("id");
-            // インポート由来のバトル (id がそのまま UUID) は対象外。SplatNet base64 id のみ計算。
             let uuid = crate::statink::battle_uuid(&id);
-            // battle_uuid は base64 デコードできない id をそのまま返すので、変化が無ければスキップ。
+            // battle_uuid はどんな id にも UUID を返す（base64 でない id は文字列のまま UUID v5 にする）
+            // ので、この比較で飛ばされる行は無い（#947）。挙動を変えないため残している。
             if uuid == id {
                 continue;
             }
@@ -4244,7 +4245,8 @@ pub async fn migrate_battle_ids(pool: &DbPool) -> Result<usize, String> {
 
     // version 17: インポート済みバトル（uuid に stat.ink の UUID を持つ）に statink_uuid を補填し、
     // 「アップロード済み」扱いにして自動アップロードでの再送・重複を防ぐ（#200 / #204 の遡及修正）。
-    // 正規の SplatNet 由来バトルは uuid が NULL（shadow_write_battle は uuid を入れない）ため影響しない。
+    // 当時は SplatNet 由来バトルの uuid が NULL（shadow_write_battle は uuid を入れなかった）前提だった。
+    // いまは SplatNet の行にも uuid を入れる（#945・#947）。この版は一度しか走らないので影響しない。
     if current_version < 17 {
         let res = sqlx::query(
             "UPDATE battle SET statink_uuid = uuid
@@ -4605,7 +4607,62 @@ pub async fn migrate_battle_ids(pool: &DbPool) -> Result<usize, String> {
         log::info!("migrate v28: player_status を追加");
     }
 
+    // version 29: v13 のあとに SplatNet から入れた行は battle.uuid が空のままだった（#947）。
+    //             stat.ink から同じ試合を取り込んだときに 2 件にならないよう、空の行に埋める。
+    //             uuid で引く処理（取り込み・SplatNet 取得の重複確認）が増えたので索引も張る。
+    if current_version < 29 {
+        sqlx::query("CREATE INDEX IF NOT EXISTS battle_uuid ON battle(uuid)")
+            .execute(pool.as_ref())
+            .await
+            .map_err(|e| format!("v29 battle_uuid 索引作成失敗: {e}"))?;
+        let (filled, skipped) = backfill_battle_uuid(pool).await?;
+        sqlx::query("PRAGMA user_version = 29")
+            .execute(pool.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
+        log::info!(
+            "migrate v29: battle.uuid を埋めた（{filled} 件・同じ試合がもうあるので埋めなかった {skipped} 件）"
+        );
+    }
+
     Ok(updated)
+}
+
+/// `battle.uuid` が空の行に `statink::battle_uuid(id)` を入れる（#947・migrate v29）。
+///
+/// - stat.ink から取り込んだ行は uuid が入っているので対象にならない。
+/// - 同じ uuid の行がもうある（SplatNet から入れたあとに stat.ink から同じ試合を取り込んで
+///   2 件になっている）ときは埋めずに数える。どちらを残すかは決めず、行もそのまま残す。
+///
+/// 返り値: (埋めた行数, 同じ試合がもうあって埋めなかった行数)。
+pub(crate) async fn backfill_battle_uuid(pool: &DbPool) -> Result<(u64, u64), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM battle WHERE uuid IS NULL")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (mut filled, mut skipped) = (0u64, 0u64);
+    for id in &ids {
+        let uuid = crate::statink::battle_uuid(id);
+        let res = sqlx::query(
+            "UPDATE battle SET uuid = ?1
+              WHERE id = ?2 AND uuid IS NULL
+                AND NOT EXISTS (SELECT 1 FROM battle WHERE uuid = ?1)",
+        )
+        .bind(&uuid)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if res.rows_affected() > 0 {
+            filled += 1;
+        } else {
+            skipped += 1;
+            log::warn!("[migrate v29] 同じ試合がもうあるので uuid を埋めない id={id} uuid={uuid}");
+        }
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok((filled, skipped))
 }
 
 /// 既存のバトルのウデマエ・X パワーの前後を、raw_json / parent_json から埋め直す（#912・migrate v26）。
@@ -6646,6 +6703,40 @@ mod rank_power_tests {
         assert_eq!(stored, Some(crate::statink::battle_uuid(other)));
         // 同じ id をもう一度入れても数えない
         assert_eq!(insert_battles(&pool, vec![row(other, "private", serde_json::json!({}), None)]).await.unwrap(), 0);
+    }
+
+    /// uuid が空の SplatNet の行に uuid を埋める。stat.ink から取り込んだ同じ試合がもうある行は
+    /// 埋めずに数え、どの行も消さない（#947）。
+    #[tokio::test]
+    async fn backfills_missing_battle_uuid() {
+        let pool = pool().await;
+        let old_id = "VnNIaXN0b3J5RGV0YWlsLXUtb2xkOlJFR1VMQVI6MjAyNjEyMDFUMDAwMDAwXzAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMg==";
+        let dup_id = "VnNIaXN0b3J5RGV0YWlsLXUtZHVwOlJFR1VMQVI6MjAyNjEyMDFUMDAwMDAwXzAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMw==";
+        let dup_uuid = crate::statink::battle_uuid(dup_id);
+
+        insert_battles(&pool, vec![
+            row(old_id, "regular", serde_json::json!({}), None),
+            row(dup_id, "regular", serde_json::json!({}), None),
+        ]).await.unwrap();
+        // #945 より前に入った行の代わり（uuid が空）
+        sqlx::query("UPDATE battle SET uuid = NULL").execute(pool.as_ref()).await.unwrap();
+        // dup_id と同じ試合を stat.ink から取り込んだ行の代わり（id も uuid も stat.ink の UUID）
+        insert_battles(&pool, vec![row(&dup_uuid, "regular", serde_json::json!({}), None)]).await.unwrap();
+        sqlx::query("UPDATE battle SET uuid = id WHERE id = ?").bind(&dup_uuid).execute(pool.as_ref()).await.unwrap();
+
+        assert_eq!(backfill_battle_uuid(&pool).await.unwrap(), (1, 1));
+
+        async fn uuid_of(pool: &DbPool, id: &str) -> Option<String> {
+            sqlx::query_scalar("SELECT uuid FROM battle WHERE id = ?")
+                .bind(id).fetch_one(pool.as_ref()).await.unwrap()
+        }
+        assert_eq!(uuid_of(&pool, old_id).await, Some(crate::statink::battle_uuid(old_id)));
+        assert_eq!(uuid_of(&pool, dup_id).await, None);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM battle").fetch_one(pool.as_ref()).await.unwrap();
+        assert_eq!(n, 3);
+
+        // 埋めたあとは、同じ試合を stat.ink から取り込もうとしても重複として見つかる
+        assert!(battle_uuid_exists(&pool, &crate::statink::battle_uuid(old_id)).await.unwrap());
     }
 
     /// 一覧で入れた時点でウデマエと確定後 X パワーが入り、詳細を取ると X パワーの前が埋まる。
