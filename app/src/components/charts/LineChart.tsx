@@ -128,8 +128,10 @@ function buildSeries(metrics: MetricKey[], power: PowerSeries | null | undefined
         })
       }
     } else if (isPowerMetric(m)) {
-      const rule = X_POWER_METRIC_RULE[m]
-      const pts = (power?.x_power ?? []).filter(p => p.series === rule)
+      // イベントパワー（#956）は 1 本。season に開催回が入っているので、開催回ごとに切れる。
+      const pts = m === 'event_power'
+        ? (power?.event_power ?? [])
+        : (power?.x_power ?? []).filter(p => p.series === X_POWER_METRIC_RULE[m])
       const byKey = new Map(pts.map(p => [p.key, p.value]))
       out.push({
         id: m, metric: m, label: METRIC_LABELS[m], connect: true,
@@ -283,7 +285,7 @@ export function LineChart({
 }) {
   const series = buildSeries(metrics, power)
   const powerKeys = metrics.some(isPowerMetric) && power
-    ? [...power.x_power.map(p => p.key), ...power.weapon_power.map(p => p.key)]
+    ? [...power.x_power.map(p => p.key), ...power.weapon_power.map(p => p.key), ...(power.event_power ?? []).map(p => p.key)]
     : []
   const valuesOf = (row: GroupedStatsRow | null, key: string) =>
     Object.fromEntries(series.map(ls => [ls.id, ls.value(row, key)]))

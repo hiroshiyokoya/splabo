@@ -374,7 +374,7 @@ function BattleDetailModal({ battle, weaponImages, abilityImages, stageImages, s
             </section>
           )}
 
-          <MyStatsCard battle={battle} weaponImages={weaponImages} />
+          <MyStatsCard battle={battle} detail={detail} weaponImages={weaponImages} />
 
           {hasDetail && (myTeam || otherTeams.length > 0) && (
             <section className="modal-section">
@@ -457,8 +457,9 @@ function ScoreSummary({ myTeam, otherTeams }: {
 // 自分の戦績カード
 // ---------------------------------------------------------------------------
 
-function MyStatsCard({ battle, weaponImages }: {
+function MyStatsCard({ battle, detail, weaponImages }: {
   battle: BattleRow
+  detail: VsHistoryDetail | null
   weaponImages: Map<string, string>
 }) {
   const { t } = useTranslation()
@@ -482,7 +483,7 @@ function MyStatsCard({ battle, weaponImages }: {
           <StatItem label={t('battles.inked')}       value={battle.inked.toLocaleString()} />
         </div>
       </div>
-      <RankChangeRow battle={battle} />
+      <RankChangeRow battle={battle} detail={detail} />
     </section>
   )
 }
@@ -492,12 +493,15 @@ function MyStatsCard({ battle, weaponImages }: {
 // parent_json が非 null の最新バトルに表示する
 // ---------------------------------------------------------------------------
 
-function RankChangeRow({ battle }: { battle: BattleRow }) {
+function RankChangeRow({ battle, detail }: { battle: BattleRow; detail: VsHistoryDetail | null }) {
   const { t } = useTranslation()
+  // イベントパワー（#955）。イベントマッチの詳細にだけあり、計測中の試合は null。
+  const rawEventPower = detail?.leagueMatch?.myLeaguePower
+  const eventPower = typeof rawEventPower === 'number' && rawEventPower > 0 ? rawEventPower : null
   // セットの途中経過（#916）。同じセットのバトルがそろっているときだけ一覧が返す。
   const setIndex = battle.set_index ?? null
   const hasProgress = setIndex !== null && battle.set_win != null && battle.set_lose != null
-  if (!battle.parent_json && !hasProgress) return null
+  if (!battle.parent_json && !hasProgress && eventPower === null) return null
   // セット結果（parent_json）はセットの最新バトルにしか無い。途中のバトルは経過だけで出す。
   const parent: ParentJson = (battle.parent_json ? tryParse(battle.parent_json) as ParentJson | null : null) ?? {}
 
@@ -520,7 +524,7 @@ function RankChangeRow({ battle }: { battle: BattleRow }) {
 
   const showRank   = udemaeBefore || udemaeAfter || isPromo
   const showXPower = xPowerBefore !== null || xPowerAfter !== null
-  if (!showRank && !showXPower && !hasSet) return null
+  if (!showRank && !showXPower && !hasSet && eventPower === null) return null
 
   return (
     <div className="rank-change">
@@ -549,6 +553,12 @@ function RankChangeRow({ battle }: { battle: BattleRow }) {
               <>{xPowerBefore !== null && ' → '}<strong>{xPowerAfter.toFixed(1)}</strong></>
             )}
           </span>
+        </div>
+      )}
+      {eventPower !== null && (
+        <div className="rank-change-line">
+          <span className="rank-change-label">{t('battles.eventPower')}</span>
+          <span className="rank-change-value"><strong>{eventPower.toFixed(1)}</strong></span>
         </div>
       )}
       {hasSet && (

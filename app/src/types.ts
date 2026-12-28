@@ -285,6 +285,8 @@ export interface VsHistoryDetail {
   bankaraMatch?: { earnedUdemaePoint?: number; bankaraPower?: { power?: number } | null }
   xMatch?: { lastXPower?: number | null }
   festMatch?: { contribution?: number | null }
+  /** イベントマッチ（#955）。myLeaguePower は計測中の試合では null。 */
+  leagueMatch?: { leagueMatchEvent?: { id?: string; name?: string } | null; myLeaguePower?: number | null }
 }
 
 export interface Award {
@@ -727,6 +729,7 @@ export type MetricKey =
   | 'x_power_gl'
   | 'x_power_cl'
   | 'weapon_power'    // ブキチャレパワー。ブキごとに 1 本ずつ線を引く
+  | 'event_power'     // イベントパワー（#956）。1 本で、開催回ごとに切る
 
 /**
  * カスタムグラフ 1 個分の設定。localStorage に CustomChart[] として保存する想定。
@@ -985,7 +988,7 @@ export const OFFICIAL_METRICS: MetricKey[] = [
 ]
 
 /** パワーの推移（#914）。時系列の線グラフだけで選べる。絞り込みは期間（とブキチャレパワーのブキ）だけに従う。 */
-export const POWER_METRICS: MetricKey[] = ['x_power_ar', 'x_power_lf', 'x_power_gl', 'x_power_cl', 'weapon_power']
+export const POWER_METRICS: MetricKey[] = ['x_power_ar', 'x_power_lf', 'x_power_gl', 'x_power_cl', 'weapon_power', 'event_power']
 
 /** X パワーのメトリクス → db_power_series のルールキー。 */
 export const X_POWER_METRIC_RULE: Partial<Record<MetricKey, string>> = {
@@ -1008,7 +1011,7 @@ export interface PowerPoint {
   key:    string
   series: string
   value:  number
-  /** その値を取った試合のシーズン名（#935）。シーズンが変わると線を切る */
+  /** その値を取った試合のシーズン名（#935）。シーズンが変わると線を切る。イベントパワーでは開催回（#956） */
   season: string
 }
 
@@ -1026,6 +1029,8 @@ export interface PowerSeries {
   x_power:      PowerPoint[]
   weapon_power: PowerPoint[]
   weapons: { key: string; name: string; name_ja: string | null; name_en: string | null; count: number }[]
+  /** イベントパワー（#956）。線は 1 本で、`season`（開催回）が変わるところで切る */
+  event_power:  PowerPoint[]
 }
 
 /** db_account_info の返り値（#919, #920）。つないでいるアカウントの名前。分からないものは null。 */
@@ -1120,6 +1125,7 @@ export function getMetric2D(row: GroupedStatsRow2D, metric: MetricKey): number |
     case 'x_power_gl':
     case 'x_power_cl':
     case 'weapon_power':
+    case 'event_power':
       return null
   }
 }
@@ -1375,6 +1381,7 @@ export const METRIC_LABELS: Record<MetricKey, string> = liveLabels('metrics', {
   x_power_gl:                 'X パワー ホコ',
   x_power_cl:                 'X パワー アサリ',
   weapon_power:               'ブキチャレパワー',
+  event_power:                'イベントパワー',
 })
 
 /** 折れ線・ヒートマップ・カレンダーなど、公式値を出さないセレクト用。パワーの推移（#914）も除く。 */
@@ -1439,7 +1446,8 @@ export function getMetric(row: GroupedStatsRow, metric: MetricKey): number | nul
     case 'x_power_lf':
     case 'x_power_gl':
     case 'x_power_cl':
-    case 'weapon_power':               return null
+    case 'weapon_power':
+    case 'event_power':                return null
   }
 }
 
