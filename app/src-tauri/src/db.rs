@@ -1961,8 +1961,13 @@ pub struct PowerPoint {
     pub series: String,
     pub value: f64,
     /// その値を取った試合のシーズン名（#935）。シーズンが変わると測り直しなので、線をここで切る。
+    /// イベントパワーでは開催回（#956）。画面には出さず、線を切る場所にだけ使う。
     pub season: String,
 }
+
+/// 同じイベントでも、前の試合からこれより空いたら別の開催回とする（#956）。
+/// `leagueMatchEvent.id` はツキイチなら毎月同じなので、id だけでは開催回を分けられない。
+const EVENT_OCCASION_GAP_DAYS: i64 = 3;
 
 /// `played_at`（UTC の ISO 日時）のシーズン名（#935）。
 /// シーズンは日本時間 9 時 = UTC 0 時に切り替わるので、UTC の日付で決めてよい。
@@ -1991,6 +1996,8 @@ pub struct PowerSeries {
     pub x_power: Vec<PowerPoint>,
     pub weapon_power: Vec<PowerPoint>,
     pub weapons: Vec<PowerWeapon>,
+    /// イベントパワー（#956）。`series` は "event"、`season` は開催回。
+    pub event_power: Vec<PowerPoint>,
 }
 
 /// 各バケットの最後の X パワーとブキチャレパワーを返す（#914）。
@@ -2002,8 +2009,12 @@ pub struct PowerSeries {
 ///   そのバケットでそのブキを最後に使った試合の値。期間とブキの絞り込みだけに従う。
 ///   線を引くのは、期間内にチャレンジで使った回数（値のある試合）が多い順に `top_n` 本。
 /// - どちらも 0 以下の値は使わない（ブキチャレパワーは計測前に 0 が入ることがある）。
-/// - `group_by = "battle"` はまとめずに、X パワーはセットが終わるたび、ブキチャレパワーは試合ごとに 1 点（#935）。
+/// - イベントパワー: イベントマッチの詳細（raw_json）の `leagueMatch.myLeaguePower`。そのバケットの最後の試合の値。
+///   期間の絞り込みだけに従う。計測中の試合は null なので使わない（#956）。
+/// - `group_by = "battle"` はまとめずに、X パワーはセットが終わるたび、ブキチャレパワー・イベントパワーは
+///   試合ごとに 1 点（#935）。
 /// - 各点に、その値を取った試合のシーズンを付ける（#935）。週・月でまとめても、最後の試合で決まる。
+///   イベントパワーはシーズンの代わりに開催回を付ける（[`event_occasions`]）。
 pub(crate) async fn power_series(
     pool: &DbPool,
     group_by: &str,
@@ -2090,7 +2101,55 @@ pub(crate) async fn power_series(
         .map(|(key, series, value, played_at)| PowerPoint { key, series, value, season: season_name_of(&played_at) })
         .collect();
 
-    Ok(PowerSeries { x_power, weapon_power, weapons })
+    // 開催回は値の無い（計測中の）試合も含めて決めるので、値で絞る前に全部取る。
+    let ev_sql = format!(
+        "SELECT {bucket} AS key, b.played_at,
+                json_extract(b.raw_json, '$.leagueMatch.leagueMatchEvent.id') AS eid,
+                CAST(json_extract(b.raw_json, '$.leagueMatch.myLeaguePower') AS REAL) AS ep
+           FROM battle b
+           JOIN lobby l ON l.id = b.lobby_id
+          WHERE l.key = 'event' AND json_valid(b.raw_json) AND {period}
+          ORDER BY b.played_at, b.id"
+    );
+    let ev_rows = sqlx::query_as::<_, (String, String, Option<String>, Option<f64>)>(&ev_sql)
+        .bind(&since).bind(&since)
+        .bind(&until).bind(&until)
+        .fetch_all(pool.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    let occasions = event_occasions(ev_rows.iter().map(|(_, played_at, eid, _)| (played_at.as_str(), eid.as_deref())));
+    let mut event_power: Vec<PowerPoint> = Vec::new();
+    for ((key, _, _, ep), occasion) in ev_rows.into_iter().zip(occasions) {
+        let Some(value) = ep.filter(|v| *v > 0.0) else { continue };
+        let point = PowerPoint { key, series: "event".to_string(), value, season: occasion };
+        // 試合は時刻の順なので、同じバケットは後の試合で上書きする（バケットの最後の値）。
+        match event_power.last_mut() {
+            Some(last) if last.key == point.key => *last = point,
+            _ => event_power.push(point),
+        }
+    }
+
+    Ok(PowerSeries { x_power, weapon_power, weapons, event_power })
+}
+
+/// イベントマッチの試合（時刻の順）に開催回のラベルを付ける（#956）。
+///
+/// 同じイベント（`leagueMatchEvent.id`）でも、前の試合から [`EVENT_OCCASION_GAP_DAYS`] 日より空いたら
+/// 別の開催回にする。ラベルは「イベントの id と、その開催回の最初の試合の日付」。線を切るのにだけ使う。
+fn event_occasions<'a>(rows: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
+    let mut last: std::collections::HashMap<&str, (chrono::DateTime<chrono::Utc>, String)> =
+        std::collections::HashMap::new();
+    rows.map(|(played_at, eid)| {
+        let eid = eid.unwrap_or("");
+        let Some(t) = parse_time(played_at) else { return format!("{eid}@?") };
+        let label = match last.get(eid) {
+            Some((prev, label)) if (t - *prev).num_seconds() <= EVENT_OCCASION_GAP_DAYS * 86_400 => label.clone(),
+            _ => format!("{eid}@{}", played_at.get(..10).unwrap_or(played_at)),
+        };
+        last.insert(eid, (t, label.clone()));
+        label
+    })
+    .collect()
 }
 
 /// 時系列の線グラフの X パワー・ブキチャレパワー（#914）。
@@ -7221,6 +7280,59 @@ mod rank_power_tests {
         assert_eq!(xp, vec![("2026-11-09T10:00:00Z", 1500.0), ("2026-11-09T10:40:00Z", 1514.3)]);
         let wp: Vec<(&str, f64)> = s.weapon_power.iter().map(|p| (p.key.as_str(), p.value)).collect();
         assert_eq!(wp, vec![("2026-11-09T11:00:00Z", 2000.0), ("2026-11-09T11:10:00Z", 2020.5)]);
+    }
+
+    fn event(id: &str, event_id: &str, played_at: &str, power: Option<f64>) -> BattleRow {
+        let raw = serde_json::json!({
+            "leagueMatch": { "leagueMatchEvent": { "id": event_id, "name": "イベント" }, "myLeaguePower": power }
+        });
+        let mut r = row(id, "event", raw, None);
+        r.played_at = played_at.into();
+        r
+    }
+
+    /// イベントパワーは各期間の最後の値（計測中の null は使わない）。開催回が変わると season が変わる（#956）。
+    #[tokio::test]
+    async fn power_series_event_power() {
+        let pool = pool().await;
+        insert_battles(&pool, vec![
+            // 11 月の開催回（計測中の 1 戦目は null）
+            event("e1", "monthly", "2026-11-28T10:00:00Z", None),
+            event("e2", "monthly", "2026-11-28T10:10:00Z", Some(1500.0)),
+            event("e3", "monthly", "2026-11-28T10:20:00Z", Some(1520.5)),
+            // 12 月の開催回（同じ id・3 日より空いている）。null の試合だけでも開催回は分かれる
+            event("e4", "monthly", "2026-12-27T10:00:00Z", None),
+            event("e5", "monthly", "2026-12-27T10:10:00Z", Some(1400.0)),
+            // 翌日でも同じ開催回
+            event("e6", "monthly", "2026-12-28T10:00:00Z", Some(1450.0)),
+            // 別のイベントは別の開催回
+            event("e7", "special", "2026-12-28T11:00:00Z", Some(1600.0)),
+        ]).await.unwrap();
+
+        let s = power_series(&pool, "battle", None, None, None, 9).await.unwrap();
+        let got: Vec<(&str, f64, &str)> =
+            s.event_power.iter().map(|p| (p.key.as_str(), p.value, p.season.as_str())).collect();
+        assert_eq!(got, vec![
+            ("2026-11-28T10:10:00Z", 1500.0, "monthly@2026-11-28"),
+            ("2026-11-28T10:20:00Z", 1520.5, "monthly@2026-11-28"),
+            ("2026-12-27T10:10:00Z", 1400.0, "monthly@2026-12-27"),
+            ("2026-12-28T10:00:00Z", 1450.0, "monthly@2026-12-27"),
+            ("2026-12-28T11:00:00Z", 1600.0, "special@2026-12-28"),
+        ]);
+        assert!(s.event_power.iter().all(|p| p.series == "event"));
+
+        // 日ごとは、その日の最後の試合の値
+        let s = power_series(&pool, "day", None, None, None, 9).await.unwrap();
+        assert_eq!(points(&s.event_power), vec![
+            ("2026-11-28", "event", 1520.5),
+            ("2026-12-27", "event", 1400.0),
+            ("2026-12-28", "event", 1600.0),
+        ]);
+
+        // 期間に従う
+        let s = power_series(&pool, "day", Some("2026-12-01".into()), None, None, 9).await.unwrap();
+        assert_eq!(s.event_power.len(), 2);
+        assert!(s.x_power.is_empty() && s.weapon_power.is_empty());
     }
 
     // --- 今の X パワーとウデマエ（#913） ---
