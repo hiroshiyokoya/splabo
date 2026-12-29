@@ -32,7 +32,7 @@ splabo/
 
 - **Battles** — switch between Dashboard and List in the tab
   - Dashboard: win-rate charts by weapon, lobby, and stage. Battle-count calendar (a new column starts on the 1st of each month) and custom charts
-  - List: paginated battle history. Detail modal shows team composition, gear, rank / X Power changes
+  - List: paginated battle history. Detail modal shows team composition, gear, rank / X Power changes, and Event Power. Private Battles are fetched too
 - **Weapons** — Panel and List views. List columns sort on header click; filter by category / sub / special. Official-app records (freshness, total wins, total turf inked, Challenge Power) are available. Detail shows frequently played stages, high win-rate stages, and per-mode win rates
 - **Stages** — Panel and List views. Your stats plus official-app all-time win rates by mode
 - **Gear loadouts** — fetch owned gear, combine abilities into loadouts, and save them with a title and note (former geartoon)
@@ -283,7 +283,7 @@ Information this tool collects and uses:
 ### Sent to third parties
 
 - **nxapi-znca-api (`nxapi-znca-api.fancy.org.uk`)**: during Nintendo auth, `id_token` is sent to this endpoint so nxapi can mint an f-token. This is nxapi’s flow, not a splabo-specific upload. See [nxapi](https://github.com/samuelthomas2774/nxapi).
-- **stat.ink (`stat.ink/api/v3/battle`)**: only if you register an API key and enable auto-upload. Unsent battles are uploaded after a fetch. Payload is battle results, both teams’ weapons/abilities, and rank / X Power history. The API key stays in local AppData and is not sent anywhere except stat.ink. Turn the setting OFF to stop uploads.
+- **stat.ink (`stat.ink/api/v3/battle`)**: only if you register an API key and enable auto-upload. Unsent battles are uploaded after a fetch (Private Battles included). Payload is battle results, both teams’ weapons/abilities, and rank / X Power history. The API key stays in local AppData and is not sent anywhere except stat.ink. Turn the setting OFF to stop uploads.
 - **AI APIs (OpenAI / Gemini / Anthropic / Grok)**: when you use AI analysis, two requests go to the selected provider.
   - **① Write SQL**: the question and schema notes (view defs, domain knowledge, counts and date range). **Not battle contents.**
   - **② Choose table/chart layout**: the question, column names, and the **first 20 aggregated rows**. Includes aggregated values such as stage names, weapon names, win rates, and counts (not individual battles or other players’ names).
