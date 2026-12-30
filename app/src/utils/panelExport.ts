@@ -9,8 +9,7 @@
  */
 import { toCanvas, toPng } from 'html-to-image'
 import { call } from './backend'
-import { getVersion } from '@tauri-apps/api/app'
-import { displayVersion } from './version'
+import { displayVersion, getAppVersion } from './version'
 import { splatoonNameLabel, type AccountInfo } from '../types'
 import i18n from '../i18n'
 
@@ -34,7 +33,7 @@ let cachedAppVersion: string | null = null
 async function appVersion(): Promise<string> {
   if (cachedAppVersion !== null) return cachedAppVersion
   try {
-    cachedAppVersion = await getVersion()
+    cachedAppVersion = await getAppVersion()
   } catch {
     cachedAppVersion = ''
   }

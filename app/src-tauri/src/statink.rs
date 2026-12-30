@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 
 /// stat.ink の `agent_version`（`v1.0.0`）。build.rs が `src/statink_version.rs` で組み立てる。
 ///
-/// 開発ビルド（版が `1.0.0-dev`）は `v1.0.0-dev+c0d78c3` のようにコミット ID まで付け、
+/// 開発ビルド（版が `1.3.0-dev`・#960）は `v1.3.0-dev+c0d78c3` のようにコミット ID まで付け、
 /// 正式版から送ったバトルと見分けられるようにする（#904）。
 const AGENT_VERSION: &str = env!("SPLABO_STATINK_VERSION");
 
@@ -853,11 +853,35 @@ mod tests {
         }
     }
 
-    /// 今のビルドが名乗る版は、Cargo.toml の版から作られ、User-Agent にも同じ版が入る（#904）。
+    mod app_version {
+        include!("app_version.rs");
+
+        /// いちばん新しい正式版のタグの次のマイナーを名乗る。RC と旧タグは数えない（#960）。
+        #[test]
+        fn next_dev_base_follows_latest_release_tag() {
+            let tags = "chartoon-v0.9.0\nsplabo-v1.0.0\nsplabo-v1.10.0\nsplabo-v1.2.0\nsplabo-v1.11.0-rc.1\nv2.0.0\n";
+            assert_eq!(next_dev_base(tags), Some((1, 11, 0)));
+        }
+
+        /// 緊急リリース（パッチ）のあとも、次の定期リリースの版を名乗る（#960）。
+        #[test]
+        fn patch_release_keeps_next_minor() {
+            assert_eq!(next_dev_base("splabo-v1.2.0\nsplabo-v1.2.1\n"), Some((1, 3, 0)));
+        }
+
+        /// タグが無い・読めないときは決めない（Cargo.toml の版のまま）（#960）。
+        #[test]
+        fn no_release_tag_gives_none() {
+            assert_eq!(next_dev_base(""), None);
+            assert_eq!(next_dev_base("splabo-v1.2\nsplabo-v1.2.0.1\nsplabo-vx.y.z\n"), None);
+        }
+    }
+
+    /// 今のビルドが名乗る版は、アプリの版（`SPLABO_VERSION`）から作られ、User-Agent にも同じ版が入る（#904・#960）。
     #[test]
     fn statink_version_matches_package_version() {
         let pre = env!("CARGO_PKG_VERSION_PRE");
-        let base = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let base = format!("v{}", env!("SPLABO_VERSION"));
         if pre.is_empty() {
             assert_eq!(AGENT_VERSION, base);
         } else {

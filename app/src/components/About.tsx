@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { getVersion } from '@tauri-apps/api/app'
-import { displayVersion, sourceUrl } from '../utils/version'
+import { displayVersion, getAppVersion, sourceUrl } from '../utils/version'
 import type { NewerRelease } from '../utils/version'
 import { openUrl } from '@tauri-apps/plugin-opener'
 
@@ -55,7 +54,7 @@ export function About({ onClose, newerRelease }: AboutProps) {
   const [showLicenses, setShowLicenses] = useState(false)
 
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion(''))
+    getAppVersion().then(setVersion).catch(() => setVersion(''))
   }, [])
 
   // ライセンスを開いているときの Esc は、ライセンスだけ閉じる

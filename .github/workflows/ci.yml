@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       splabo: ${{ steps.filter.outputs.splabo }}
+      release: ${{ steps.filter.outputs.release }}
     steps:
       - uses: actions/checkout@v4.2.2
       - uses: dorny/paths-filter@v3
@@ -36,6 +37,34 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'app/**'
               - 'tools/**'
+            release:
+              - '.github/scripts/**'
+              - '.github/x-post.md'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/x-release-slack.yml'
+              - '.github/workflows/release-milestone.yml'
+
+  # ── リリースの補助スクリプト（#961・#962）──────────────────
+  # X の告知文（.github/x-post.md）は、リリース準備 PR の時点で文字数などを確かめる。
+  release-scripts:
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Self-test
+        run: |
+          python3 .github/scripts/x_release_post.py --self-test
+          node .github/scripts/x_post_file.mjs --self-test
+          node .github/scripts/release_milestone.mjs --self-test
+
+      - name: Check X post
+        run: node .github/scripts/x_post_file.mjs check --file .github/x-post.md
 
   # ── splabo: フロントエンド型チェック + ビルド ──────────────────
   splabo-frontend:

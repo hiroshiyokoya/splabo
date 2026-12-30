@@ -46,7 +46,7 @@ develop への push / PR で走る。`dorny/paths-filter` で `app/**` / `tools/
 
 リリース作業を依頼されたとき（または「リリース準備して」と言われたとき）は、以下を順番に確認・実施する。
 
-いつ・どの単位で出すか（定期リリースと緊急リリース・マイルストーンの運用）は [`AGENTS.md`](./AGENTS.md) の「リリースの区切り方」に従う。版を出したら、そのマイルストーンを閉じて次の版のマイルストーンを作る。
+いつ・どの単位で出すか（定期リリースと緊急リリース・マイルストーンの運用）は [`AGENTS.md`](./AGENTS.md) の「リリースの区切り方」に従う。版を Publish すると、ワークフローがマイルストーンを次の版に切り替える（#962・下の「5. リリースのあと」）。
 
 ### 1. CHANGELOG.md を更新
 
@@ -72,15 +72,31 @@ CHANGELOG の書き方の要点は [`AGENTS.md`](./AGENTS.md) 参照。リリー
 
 タグを打つ前に、[`docs/release-checklist.md`](./docs/release-checklist.md) を出荷バイナリ（または同等の release ビルド）で確認する。開発ビルドだけでは足りない。
 
-### 2c. リリース準備 PR では版を触らない（#900）
+### 2c. リポジトリの版は触らない（#960）
 
-リポジトリの版（`X.Y.Z-dev`）は、**リリース準備 PR では上げない**。上げるのはタグを push したあと（下の「5. リリースのあと」）。準備 PR の中で上げると、準備 PR だけ先にマージしてタグを打たないあいだ、まだ出していない版の次を dev 版が名乗ってしまう。
+リポジトリの版（`app/src-tauri/Cargo.toml`・`app/src-tauri/tauri.conf.json`・`app/package.json`）は `0.0.0-dev` のまま固定する。リリースのたびに上げる PR は要らない。
+
+- dev 版は、ビルド時にいちばん新しい `splabo-vX.Y.Z` タグの次のマイナーを名乗る（1.2.0 を出したら `1.3.0-dev`。緊急リリースの 1.2.1 のあとも `1.3.0-dev`）。`build.rs` がタグから決めて `SPLABO_VERSION` として渡し、画面の版表示・保存画像・stat.ink（`v1.3.0-dev+c0d78c3`・#904）・User-Agent はこれを使う
+- タグを push して `git pull`（タグも取ってくる）すると、次に dev 版を作り直したときから新しい版を名乗る
+- タグが取れない環境（浅い clone など）では `0.0.0-dev` のまま
+- 出荷物の版は、今までどおりタグからリリース WF が書き込む
+
+### 2d. X の告知文を書く（#961）
+
+リリース準備 PR で、`.github/x-post.md` をその版の文面に書き換える。Publish すると、`version:` がその版と合っていれば日本語（`## ja`）と英語（`## en`）がそのまま Slack に届く。書き忘れて版が合っていなければ、CHANGELOG から日本語だけ組んだ文面になる。
+
+- 箇条書きは利用者に見える変更から 3 つまで、短く。その回だけの一言（感想の募集など）はユーザーの希望があれば足す
+- 決まった文言: 日本語は「SpLabo vX.Y.Z をリリースしました。」「更新内容」「ダウンロードはプロフィールからどうぞ。」`#スプラトゥーン3 #Splatoon3 #SpLabo`。英語は「SpLabo vX.Y.Z is out.」「What's new」「Download link in profile.」`#Splatoon3 #SpLabo`（日本語タグは落とす）
+- 英語は日本語と同じ粒度で、英語の画面の言葉に合わせる（Query 名などの実装の詳細は出さない）。CHANGELOG は日本語一本のまま
+- X の加重文字数 280 に収める（ASCII と改行は 1、それ以外は 2）。URL は入れない
+- `node .github/scripts/x_post_file.mjs check` で確かめる。CI（`release-scripts`）でも走るので、はみ出しは準備 PR の時点で落ちる
+- PR 本文に両方の文面を載せ、ユーザーが準備 PR を見る時点で確かめられるようにする
 
 ### 3. ブランチ・PR を作成してマージ
 
 ```bash
 git -C D:/develop/splatoon-gear/splabo checkout -b release/vX.Y.Z
-git -C D:/develop/splatoon-gear/splabo add CHANGELOG.md README.md
+git -C D:/develop/splatoon-gear/splabo add CHANGELOG.md README.md .github/x-post.md
 git -C D:/develop/splatoon-gear/splabo commit -m "chore: リリース準備 vX.Y.Z"
 git -C D:/develop/splatoon-gear/splabo push origin release/vX.Y.Z
 gh pr create -R hiroshiyokoya/splabo --base develop --title "chore: リリース準備 vX.Y.Z" --body "..."
@@ -105,49 +121,20 @@ git -C D:/develop/splatoon-gear/splabo tag splabo-v0.12.2
 git -C D:/develop/splatoon-gear/splabo push origin splabo-v0.12.2
 ```
 
-定期リリースなら、このコマンドと一緒に「タグを push したら、版上げの PR（下の 5）を出す」ことも伝える。
+ビルドが終わったら GitHub でドラフトを **Publish** する。Publish すると Slack に X 用の告知文が届く（#648）。準備 PR で `.github/x-post.md` を書いていれば、日本語と英語の 2 通（#961）。コードブロックをコピーして X に貼る（改行付き、#704）。プレリリースでは飛ばない。タグ push や CI 完了だけでは飛ばない。
 
-ビルドが終わったら GitHub でドラフトを **Publish** する。Publish すると Slack に X 用の告知文が届く（#648）。2 通目のコードブロックをコピーして X に貼る（改行付き、#704）。プレリリースでは飛ばない。タグ push や CI 完了だけでは飛ばない。
+### 5. リリースのあと（#962・定期リリースのみ）
 
-**英語版の投稿も作る（#688 以降、英語 UI 対応済みのため）。** CHANGELOG.md は日本語一本のまま維持し（英語版 CHANGELOG は作らない）、Slack に届いた日本語の投稿文をその都度英訳する。自動化はせず、リリースのたびに Claude が訳す。
+Publish すると `release-milestone.yml` が、出した版 `vX.Y.Z` のマイルストーンを切り替える。手で閉じたり作ったりしない。
 
-- 見出し・CTA・ハッシュタグは固定で対応させる：「更新内容」→「What's new」、「ダウンロードはプロフィールからどうぞ。」→「Download link in profile.」、`#スプラトゥーン3 #Splatoon3 #SpLabo` → `#Splatoon3 #SpLabo`（日本語タグは落とす）
-- 箇条書きは日本語版の要約と同じ粒度で英訳する（Query 名等の実装詳細は出さない）
-- X の加重文字数 280 に収める（`.github/scripts/x_release_post.py` の `tweet_weight()` と同じ考え方：ASCII は 1、非 ASCII は 2）
-- 日本語版と同じ投稿にスレッド返信として続ける、または独立した投稿として出す（アカウント運用次第、ユーザーに確認）
+- 次の版 `vX.(Y+1).0` を作る（もうあれば使う）。締め日は出した版の締め日の 1 か月後、説明は「テーマ: 未定（vX.Y.Z から持ち越したものを含む）」
+- 開いたまま残っているイシュー・PR を次の版へ移し、出した版のマイルストーンを閉じる
+- 緊急リリース（パッチ）・プレリリースでは何もしない（そのマイルストーンが無いため）
+- 結果は Actions のジョブのサマリーに出る。試すだけなら Actions から手で動かす（`dry_run` が既定で on）
 
-### 5. リリースのあと（#900・定期リリースのみ）
+手で続けること（Publish のあと、ユーザーに確かめてから）:
 
-**定期リリースのタグを push したら、すぐに次の 2 つをする。** 緊急リリース（パッチ）ではしない（develop はすでに次の定期リリースの版を名乗っているため）。
-
-#### 5a. dev 版の版を次のマイナーの `-dev` に上げる
-
-リポジトリの版は「次に出す版-dev」（#898）。`X.Y.0` を出したら `X.(Y+1).0-dev` にする（例: 1.0.0 を出したら `1.1.0-dev`、1.1.0 を出したら `1.2.0-dev`）。dev 版はこの版を名乗り、stat.ink にもコミット ID を付けた版（`v1.1.0-dev+c0d78c3`・#904）で送る。出荷物の版はタグからリリース WF が書き込むので、ここでの版は出荷物に影響しない。
-
-- 書き換える 3 つ: `app/src-tauri/Cargo.toml` の `[package] version`・`app/src-tauri/tauri.conf.json` の `version`・`app/package.json` の `version`
-- ロックファイルは手で直さず、ツールで作り直す（`package-lock.json` と `Cargo.lock` の splabo の行が 1 行ずつ変わる）
-- Issue は立てない（リリース準備 PR と同じ扱い）。ブランチは `chore/dev-version-X.Y.0`、PR タイトルは `chore: dev 版の版を X.Y.0-dev に上げる`
-- **差分は上の 5 ファイルだけ**。CHANGELOG には書かない（利用者に見えない）
-
-エージェントが作業するときの手順（例: 1.0.0 を出したあと）:
-
-```bash
-git fetch origin develop
-git checkout -b chore/dev-version-1.1.0 origin/develop
-# 3 ファイルの "1.0.0-dev" を "1.1.0-dev" に置き換える
-npm install --package-lock-only --ignore-scripts          # ルートで。package-lock.json を作り直す
-cargo metadata --format-version 1 --offline > /dev/null   # Cargo.lock を作り直す（PowerShell では > $null）
-git diff --stat   # 5 ファイル・各 1 行だけ変わっていることを確かめる
-git commit -am "chore: dev 版の版を 1.1.0-dev に上げる"
-git push -u origin chore/dev-version-1.1.0
-```
-
-マージ後、dev 版を起動し直すと版表示が `1.1.0-dev (コミット ID)` になる。
-
-#### 5b. マイルストーンを切り替える
-
-- 出した版のマイルストーンを閉じる（開いた Issue が残っていたら、次の版かバックログへ移してから）
-- 次の版のマイルストーン（例: `v1.1.0`）を作り、説明にテーマ 1 行、締め日（due date）を入れる。中身はバックログから 3〜6 件を選ぶ（AGENTS.md「リリースの区切り方」）
+- 次の版のマイルストーンの説明にテーマ 1 行を書く。中身はバックログから 3〜6 件を選ぶ（AGENTS.md「リリースの区切り方」）
 - トラッキング #15 に、出した版の節（リリース日）と次の版の節を足す
 
 ---

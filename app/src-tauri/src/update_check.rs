@@ -22,9 +22,19 @@ pub struct NewerRelease {
     pub url: String,
 }
 
+/// アプリが名乗る版（画面の版表示・保存画像のクレジット用）。
+///
+/// リリースビルドはタグの版（`1.2.0`）、開発ビルドはいちばん新しいタグの次のマイナー（`1.3.0-dev`）。
+/// build.rs が `SPLABO_VERSION` として決める（#960）。Tauri の `getVersion()` は Cargo.toml の版
+/// （開発ビルドでは `0.0.0-dev` のまま）を返すので、画面ではこちらを使う。
+#[tauri::command]
+pub fn app_version() -> &'static str {
+    env!("SPLABO_VERSION")
+}
+
 /// 最新リリースを確かめ、今の版より新しければ返す。同じか古ければ `None`。
 ///
-/// 開発ビルド（`1.0.0-dev` のように版に `-dev` が付く・#898）は、まだ出していない版を名乗るので
+/// 開発ビルド（`1.3.0-dev` のように版に `-dev` が付く・#898）は、まだ出していない版を名乗るので
 /// 比べても意味がない。問い合わせずに `None` を返す。
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> Result<Option<NewerRelease>, String> {

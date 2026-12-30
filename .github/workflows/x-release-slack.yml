@@ -1,4 +1,4 @@
-# X 告知文を CHANGELOG から組んで Slack に流す (#648)。
+# X 告知文を Slack に流す (#648)。準備 PR で書いた .github/x-post.md を使い、無ければ CHANGELOG から組む (#961)。
 # ビルド workflow には混ぜない。投稿失敗でリリースを赤にしないため。
 #
 # 発火は GitHub リリースの Publish。タグ push やドラフト作成では飛ばない。
@@ -25,45 +25,75 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
 
-      - name: Self-test copy builder
-        run: python3 .github/scripts/x_release_post.py --self-test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
+      - name: Self-test copy builders
+        run: |
+          python3 .github/scripts/x_release_post.py --self-test
+          node .github/scripts/x_post_file.mjs --self-test
+
+      # 準備 PR で書いた .github/x-post.md が今回の版なら、日本語・英語をそのまま使う (#961)。
+      # 版が合わなければ（書き忘れ）、CHANGELOG から日本語だけ組む（#648 の従来どおり）。
       - name: Build X post text
         id: post
         env:
           VERSION: ${{ github.event.release.tag_name || inputs.version }}
         run: |
           VERSION="${VERSION#splabo-v}"
-          # 複数行はファイルに書く。次ステップの env に入れると改行が空白になる (#704)。
-          python3 .github/scripts/x_release_post.py --changelog CHANGELOG.md --version "$VERSION" > x_post.txt
-          python3 -c "t=open('x_post.txt',encoding='utf-8').read(); assert t.count(chr(10))>=3, repr(t)"
+          rc=0
+          node .github/scripts/x_post_file.mjs render --file .github/x-post.md --version "$VERSION" --out-dir . || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "source=file" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 3 ]; then
+            # 複数行はファイルに書く。次ステップの env に入れると改行が空白になる (#704)。
+            python3 .github/scripts/x_release_post.py --changelog CHANGELOG.md --version "$VERSION" > x_post_ja.txt
+            echo "source=changelog" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
+          python3 -c "t=open('x_post_ja.txt',encoding='utf-8').read(); assert t.count(chr(10))>=3, repr(t)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "---- X 投稿文 ----"
-          cat x_post.txt
+          for f in x_post_ja.txt x_post_en.txt; do
+            [ -f "$f" ] || continue
+            echo "---- $f ----"
+            cat "$f"
+            echo
+          done
 
       - name: Notify Slack
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           VERSION: ${{ steps.post.outputs.version }}
+          SOURCE: ${{ steps.post.outputs.source }}
           RELEASE_URL: ${{ github.event.release.html_url || format('{0}/{1}/releases', github.server_url, github.repository) }}
         run: |
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
             echo "SLACK_WEBHOOK_URL 未設定。Slack はスキップ。"
             exit 0
           fi
-          # 1通目は注記。2通目は投稿文だけ（コードブロックごとコピーする）。
+          if [ "$SOURCE" = "file" ]; then
+            HOW="日本語と英語の 2 通を続けて送ります（準備 PR の .github/x-post.md のまま）。"
+          else
+            HOW="日本語だけです。.github/x-post.md が v${VERSION} 用になっていなかったので、CHANGELOG から組みました。英語版は手で作ってください。"
+          fi
+          # 1通目は注記。そのあと投稿文だけを 1 通ずつ（コードブロックごとコピーする）。
           NOTE=$(printf '%s\n' \
             "*X 告知（公開済み v${VERSION}）*" \
-            "次のメッセージのコードブロックをコピーし、Splabo 用アカウントへ投稿。" \
+            "次のメッセージのコードブロックをコピーし、Splabo 用アカウントへ投稿。${HOW}" \
             "ダウンロードページ（投稿には入れない）: https://splaboon.pages.dev/" \
             "リリース: ${RELEASE_URL}")
           NOTE_PAYLOAD=$(jq -n --arg text "$NOTE" '{text: $text}')
           curl -sS -X POST -H 'Content-Type: application/json' --data "$NOTE_PAYLOAD" "$SLACK_WEBHOOK_URL"
-          POST_PAYLOAD=$(jq -n --rawfile post x_post.txt '{
-            text: $post,
-            blocks: [{
-              type: "section",
-              text: {type: "mrkdwn", text: ("```\n" + $post + "\n```")}
-            }]
-          }')
-          curl -sS -X POST -H 'Content-Type: application/json' --data "$POST_PAYLOAD" "$SLACK_WEBHOOK_URL"
+          for f in x_post_ja.txt x_post_en.txt; do
+            [ -f "$f" ] || continue
+            POST_PAYLOAD=$(jq -n --rawfile post "$f" '{
+              text: $post,
+              blocks: [{
+                type: "section",
+                text: {type: "mrkdwn", text: ("```\n" + $post + "\n```")}
+              }]
+            }')
+            curl -sS -X POST -H 'Content-Type: application/json' --data "$POST_PAYLOAD" "$SLACK_WEBHOOK_URL"
+          done
