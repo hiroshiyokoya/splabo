@@ -21,7 +21,7 @@
 use reqwest::Client;
 use serde_json::Value;
 
-const USER_AGENT: &str = concat!("chartoon/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("chartoon/", env!("SPLABO_VERSION"));
 
 /// ページ間の待機（レート制限を尊重）。
 const PAGE_DELAY_MS: u64 = 1500;

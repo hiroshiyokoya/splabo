@@ -1,11 +1,22 @@
 /**
  * 版文字列の扱い(#569)。
  *
- * リポジトリ上の版は「次に出す版-dev」（例: `1.0.0-dev`・#898）で、リリース時に git タグから
- * 数値の版が注入される(#118 と同じ流儀)。開発ビルドはどれも同じ版を名乗るので、画面や保存画像から
- * 「どのコミットで動かしているのか」が分からない。開発ビルドのときだけ短縮コミットハッシュを添えて
- * 特定できるようにする。
+ * 開発ビルドは、いちばん新しいリリースのタグの次のマイナーに `-dev` を付けた版（例: `1.3.0-dev`）を
+ * 名乗る（#898・#960。build.rs がタグから決める）。リリース時は git タグから数値の版が注入される
+ * (#118 と同じ流儀)。開発ビルドはどれも同じ版を名乗るので、画面や保存画像から「どのコミットで
+ * 動かしているのか」が分からない。開発ビルドのときだけ短縮コミットハッシュを添えて特定できるようにする。
  */
+
+import { call } from './backend'
+
+/**
+ * アプリが名乗る版（Rust の `update_check::app_version`・#960）。
+ *
+ * Tauri の `getVersion()` は Cargo.toml の版を返し、開発ビルドでは `0.0.0-dev` のままなので使わない。
+ */
+export function getAppVersion(): Promise<string> {
+  return call<string>('app_version')
+}
 
 /** 開発ビルドの版に付く印。リリースビルドではタグ由来の数値の版が入るので付かない。 */
 const DEV_SUFFIX = '-dev'
@@ -13,7 +24,7 @@ const DEV_SUFFIX = '-dev'
 /**
  * 開発ビルドか。
  *
- * 🔴 判定は **`getVersion()` の生の値** に対して行うこと。`displayVersion()` の戻り値は
+ * 🔴 判定は **`getAppVersion()` の生の値** に対して行うこと。`displayVersion()` の戻り値は
  * コミット ID が付いて `1.0.0-dev (a1b2c3d)` になるため、末尾で判定すると常に false になる。
  */
 export function isDevVersion(version: string): boolean {

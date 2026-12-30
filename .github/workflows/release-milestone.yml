@@ -1,0 +1,43 @@
+# リリースを Publish したら、マイルストーンを次の版に切り替える (#962)。
+# 出した版を閉じ、次の版（vX.(Y+1).0・締め日は 1 か月後）を作って、残ったイシュー・PR を移す。
+# 緊急リリース（パッチ）やプレリリースでは何もしない。テーマの見直しとトラッキング #15 は手で続ける。
+
+name: Release milestone
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'タグ（例 splabo-v1.3.0）'
+        required: true
+      dry_run:
+        description: '試すだけ（GitHub は変えない）'
+        type: boolean
+        default: true
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  switch-milestone:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Self-test
+        run: node .github/scripts/release_milestone.mjs --self-test
+
+      - name: Switch milestone
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+        run: node .github/scripts/release_milestone.mjs --repo "$GITHUB_REPOSITORY" --tag "$TAG" $DRY_RUN

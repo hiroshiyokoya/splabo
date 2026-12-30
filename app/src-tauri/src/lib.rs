@@ -138,6 +138,7 @@ pub fn run() {
             image_export::save_panel_image,
             fetch_battles_full,
             is_fetching,
+            update_check::app_version,
             update_check::check_for_update,
             fetch_weapons,
             set_scheduler_config,

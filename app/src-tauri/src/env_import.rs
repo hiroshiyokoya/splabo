@@ -16,7 +16,7 @@ use zip::ZipArchive;
 
 use crate::db::DbPool;
 
-const USER_AGENT: &str = concat!("chartoon/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("chartoon/", env!("SPLABO_VERSION"));
 
 /// 全期間 ZIP URL。
 const ZIP_URL: &str =
