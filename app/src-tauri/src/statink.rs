@@ -875,6 +875,92 @@ mod tests {
             assert_eq!(next_dev_base(""), None);
             assert_eq!(next_dev_base("splabo-v1.2\nsplabo-v1.2.0.1\nsplabo-vx.y.z\n"), None);
         }
+
+        /// テスト用の空のディレクトリ（テストごとに別の場所）。
+        fn scratch(name: &str) -> std::path::PathBuf {
+            let dir = std::env::temp_dir().join(format!("splabo-gitfiles-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn write(path: &std::path::Path, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        const SHA_A: &str = "2fe7674aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const SHA_B: &str = "d2081eebbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        /// `git` が無くても、タグ（ばらの ref と packed-refs）と HEAD のコミットを `.git` から読める（#964）。
+        #[test]
+        fn git_files_reads_tags_and_head() {
+            let root = scratch("plain");
+            let git = root.join(".git");
+            write(&git.join("HEAD"), "ref: refs/heads/develop\n");
+            write(&git.join("refs/heads/develop"), &format!("{SHA_A}\n"));
+            write(&git.join("refs/tags/splabo-v1.2.0"), &format!("{SHA_B}\n"));
+            write(
+                &git.join("packed-refs"),
+                &format!("# pack-refs with: peeled fully-peeled sorted\n{SHA_B} refs/tags/splabo-v1.1.0\n^{SHA_A}\n{SHA_B} refs/heads/main\n"),
+            );
+            let app = root.join("app/src-tauri");
+            std::fs::create_dir_all(&app).unwrap();
+
+            let files = GitFiles::find(&app).expect(".git を見つける");
+            assert_eq!(next_dev_base(&files.tag_names()), Some((1, 3, 0)));
+            assert_eq!(files.head_short_sha().as_deref(), Some("2fe7674"));
+            let watched = files.watch_paths();
+            assert_eq!(watched.len(), 4, "{watched:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// ブランチが packed-refs にしか無い・detached HEAD でもコミット ID を読める（#964）。
+        #[test]
+        fn git_files_packed_branch_and_detached_head() {
+            let root = scratch("packed");
+            let git = root.join(".git");
+            write(&git.join("HEAD"), "ref: refs/heads/develop\n");
+            write(&git.join("packed-refs"), &format!("{SHA_B} refs/heads/develop\n"));
+            let files = GitFiles::find(&root).unwrap();
+            assert_eq!(files.head_short_sha().as_deref(), Some("d2081ee"));
+            assert_eq!(files.tag_names(), "");
+
+            write(&git.join("HEAD"), &format!("{SHA_A}\n"));
+            assert_eq!(files.head_short_sha().as_deref(), Some("2fe7674"));
+            assert_eq!(files.head_ref(), None);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// worktree では `.git` が `gitdir:` ファイルで、タグとブランチは `commondir` の先にある（#964）。
+        #[test]
+        fn git_files_worktree_uses_commondir() {
+            let root = scratch("worktree");
+            let main_git = root.join("main/.git");
+            write(&main_git.join("refs/tags/splabo-v1.2.0"), &format!("{SHA_B}\n"));
+            write(&main_git.join("refs/heads/feature/x"), &format!("{SHA_A}\n"));
+            let wt_git = main_git.join("worktrees/x");
+            write(&wt_git.join("HEAD"), "ref: refs/heads/feature/x\n");
+            write(&wt_git.join("commondir"), "../..\n");
+            write(&root.join("wt/.git"), "gitdir: ../main/.git/worktrees/x\n");
+
+            let files = GitFiles::find(&root.join("wt")).unwrap();
+            assert_eq!(next_dev_base(&files.tag_names()), Some((1, 3, 0)));
+            assert_eq!(files.head_short_sha().as_deref(), Some("2fe7674"));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// `.git` が無ければ何も返さない（Cargo.toml の版のまま）（#964）。
+        #[test]
+        fn git_files_none_without_repo() {
+            let root = scratch("none");
+            // 一時ディレクトリの上のどこかに .git があると見つかってしまうので、見つかったときは場所だけ確かめる。
+            match GitFiles::find(&root) {
+                None => {}
+                Some(files) => assert!(!files.git_dir.starts_with(&root)),
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     /// 今のビルドが名乗る版は、アプリの版（`SPLABO_VERSION`）から作られ、User-Agent にも同じ版が入る（#904・#960）。
