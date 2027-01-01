@@ -18,6 +18,7 @@ fn main() {
 ///   マイナーを名乗る（`1.3.0-dev`）。タグが取れなければ Cargo.toml の版のまま
 ///
 /// 開発ビルドはコミット ID も付けるので、HEAD やタグが動いたらこのスクリプトを走らせ直す。
+/// PATH に `git` が無いときは `.git` を直接読む（#964）。
 fn emit_versions() {
     let var = |name: &str| env::var(name).unwrap_or_default();
     let pre = var("CARGO_PKG_VERSION_PRE");
@@ -28,11 +29,13 @@ fn emit_versions() {
         pkg("CARGO_PKG_VERSION_PATCH"),
     );
     let mut sha = None;
+    let files = env::var("CARGO_MANIFEST_DIR").ok().and_then(|dir| GitFiles::find(Path::new(&dir)));
     if !pre.is_empty() {
-        if let Some(next) = git(&["tag", "--list", "splabo-v*"]).as_deref().and_then(next_dev_base) {
+        let tags = git(&["tag", "--list", "splabo-v*"]).or_else(|| files.as_ref().map(GitFiles::tag_names));
+        if let Some(next) = tags.as_deref().and_then(next_dev_base) {
             base = next;
         }
-        sha = git_short_sha();
+        sha = git_short_sha().or_else(|| files.as_ref().and_then(GitFiles::head_short_sha));
     }
     let (major, minor, patch) = (base.0.to_string(), base.1.to_string(), base.2.to_string());
     let app_version = if pre.is_empty() {
@@ -45,7 +48,7 @@ fn emit_versions() {
     println!("cargo:rustc-env=SPLABO_STATINK_VERSION={statink}");
     println!("cargo:rerun-if-changed=Cargo.toml");
     if !pre.is_empty() {
-        rerun_if_head_moves();
+        rerun_if_head_moves(files.as_ref());
     }
 }
 
@@ -64,16 +67,23 @@ fn git_short_sha() -> Option<String> {
 
 /// HEAD・今のブランチの ref・タグ・packed-refs が変わったら走らせ直す。
 /// 存在しないパスを渡すと毎回走らせ直しになるので、あるものだけ渡す。
-fn rerun_if_head_moves() {
-    let mut paths = vec!["HEAD".to_string(), "packed-refs".to_string(), "refs/tags".to_string()];
+/// `git` を呼べなければ `.git` から直接探す（#964）。
+fn rerun_if_head_moves(files: Option<&GitFiles>) {
+    let mut names = vec!["HEAD".to_string(), "packed-refs".to_string(), "refs/tags".to_string()];
     if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        paths.push(head_ref);
+        names.push(head_ref);
     }
-    for p in paths {
-        if let Some(path) = git(&["rev-parse", "--git-path", &p]) {
-            if Path::new(&path).exists() {
-                println!("cargo:rerun-if-changed={path}");
-            }
+    let mut paths: Vec<String> = names
+        .iter()
+        .filter_map(|p| git(&["rev-parse", "--git-path", p]))
+        .filter(|path| Path::new(path).exists())
+        .collect();
+    if paths.is_empty() {
+        if let Some(files) = files {
+            paths = files.watch_paths().iter().map(|p| p.display().to_string()).collect();
         }
+    }
+    for path in paths {
+        println!("cargo:rerun-if-changed={path}");
     }
 }
